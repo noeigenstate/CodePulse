@@ -1,3 +1,22 @@
+set(_codepulse_display_text_src "display_text.c")
+set(_codepulse_extra_includes "")
+set(_codepulse_embed_file "")
+if(CODEPULSE_V3_NO_PSRAM_AUDIO)
+    idf_build_get_property(_codepulse_python PYTHON)
+    set(_v3_xip_dir "${CMAKE_BINARY_DIR}/v3_font_xip")
+    execute_process(
+        COMMAND "${_codepulse_python}" "${CMAKE_CURRENT_LIST_DIR}/../scripts/extract-font-atlas.py"
+                "${CMAKE_CURRENT_LIST_DIR}" "${_v3_xip_dir}"
+        RESULT_VARIABLE _xip_rc
+    )
+    if(NOT _xip_rc EQUAL 0)
+        message(FATAL_ERROR "Failed to generate Flash-XIP font atlas (exit ${_xip_rc})")
+    endif()
+    set(_codepulse_display_text_src "${_v3_xip_dir}/display_text_xip.c")
+    set(_codepulse_extra_includes "${_v3_xip_dir}")
+    set(_codepulse_embed_file "${_v3_xip_dir}/font_atlas.bin")
+endif()
+
 # ESP-IDF's early dependency pass does not evaluate our custom audio option.
 # Register the driver dependency unconditionally; unused code is removed from legacy images.
 idf_component_register(
@@ -18,12 +37,12 @@ idf_component_register(
         "display_sync_policy.c"
         "quiet_dashboard.c"
         "life_dashboard.c"
-        "display_text.c"
+        "${_codepulse_display_text_src}"
         "epd_canvas.c"
         "epd_ssd1683.c"
         "usb_provisioning.c"
         "wifi_manager.c"
-    INCLUDE_DIRS "."
+    INCLUDE_DIRS "." ${_codepulse_extra_includes}
     PRIV_REQUIRES
         esp_app_format
         esp_adc
@@ -47,6 +66,10 @@ idf_component_register(
         vfs
 )
 
+if(CODEPULSE_V3_NO_PSRAM_AUDIO)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CODEPULSE_V3_NO_PSRAM_AUDIO=1)
+    target_add_binary_data(${COMPONENT_LIB} "${_codepulse_embed_file}" BINARY)
+endif()
 if(CODEPULSE_AUDIO_ENABLED)
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CODEPULSE_AUDIO_ENABLED=1)
     if(CODEPULSE_AUDIO_INPUT_ENABLED)

@@ -55,7 +55,7 @@ python tests/test_bitmap_fonts.py
 | 屏幕 | legacy WFT0420CZ15，400×300 黑/白/红 |
 | 默认构建 | `0.0.33-status`，PAIR125、窄窗口关闭、音频关闭 |
 | 已有板的可选配置 | `CODEPULSE_QUIET_PAIR150_TRIAL=ON` 与 `CODEPULSE_QUIET_RECT_TRIAL=ON`；动态三色试验配置另加 `CODEPULSE_QUIET_RED_CRISP_TRIAL=ON`（`0.0.68-status-red-crisp`） |
-| 音频 | 新板参数未定，默认关闭；禁止驱动的单独编译入口见 `scripts/build-audio-check.ps1` |
+| 音频 | 默认关闭；禁止驱动的编译检查见 `scripts/build-audio-check.ps1`。V3 主板无 PSRAM 扬声器实机验证方案（`0.0.69-v3-nopsram-audio`，`CODEPULSE_V3_NO_PSRAM_AUDIO=ON`）见 [V3 实测记录](doc/V3-NOPSRAM-AUDIO-2026-11-29.md) |
 | 真实板最新记录 | 2026-11-05 **0.0.33-status-region-pair150** 已仅刷应用并校验；正常开机、USB/LAN 身份、Wi-Fi 与桌面连接通过；光学状态切换和红色性能另行验收 |
 
 0.0.33-status 新增本地连接新鲜度提示：断线持续超过 3 秒，工作卡显示“离线”，

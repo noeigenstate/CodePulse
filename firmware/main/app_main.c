@@ -415,6 +415,9 @@ static void log_hardware_report(void) {
     ESP_LOGE(TAG, "flash size read failed: %s", esp_err_to_name(flash_err));
   }
 
+#if defined(CODEPULSE_V3_NO_PSRAM_AUDIO) && !defined(CONFIG_SPIRAM)
+  ESP_LOGI(TAG, "psram_ready=false psram_bytes=0 (disabled intentionally for V3 GPIO35/36/37 audio + Flash-XIP fonts)");
+#else
   const bool psram_ready = esp_psram_is_initialized();
   const size_t psram_size = esp_psram_get_size();
   ESP_LOGI(TAG, "psram_ready=%s psram_bytes=%zu expected_bytes=%u",
@@ -422,6 +425,7 @@ static void log_hardware_report(void) {
   if (!psram_ready || psram_size != 8U * 1024U * 1024U) {
     ESP_LOGW(TAG, "unexpected PSRAM result for N16R8 module");
   }
+#endif
 
   ESP_LOGI(TAG, "free_heap_bytes=%" PRIu32, esp_get_free_heap_size());
 }
@@ -576,6 +580,15 @@ void app_main(void) {
     /* Logging is intentionally skipped: the power latch is not reliable. */
     idle_safely_forever();
   }
+#if defined(CODEPULSE_V3_NO_PSRAM_AUDIO) && !defined(CONFIG_SPIRAM)
+  /* Keep V3 MAX98357A amplifier muted (GPIO35 LOW) immediately at boot. */
+  const gpio_config_t amp_mute_cfg = {
+      .pin_bit_mask = 1ULL << GPIO_NUM_35,
+      .mode = GPIO_MODE_OUTPUT,
+  };
+  (void)gpio_config(&amp_mute_cfg);
+  (void)gpio_set_level(GPIO_NUM_35, 0);
+#endif
 
   const esp_reset_reason_t reset_reason = esp_reset_reason();
   const bool resume_power_session =

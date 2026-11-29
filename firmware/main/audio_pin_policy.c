@@ -1,7 +1,16 @@
 #include "audio_pin_policy.h"
+#ifdef ESP_PLATFORM
+#include "sdkconfig.h"
+#endif
 
 static bool free_pin(int pin, bool output) {
+#if defined(CODEPULSE_V3_NO_PSRAM_AUDIO) && !defined(CONFIG_SPIRAM)
+  /* V3 board routes MAX98357A AMP_EN/DOUT/BCLK to GPIO35/36/37.
+   * Only safe when Octal PSRAM is disabled (Quad Flash uses GPIO26..32). */
+  if (pin < 0 || pin > 48 || (pin >= 22 && pin <= 34)) return false;
+#else
   if (pin < 0 || pin > 48 || (pin >= 22 && pin <= 37)) return false;
+#endif
   if (output && pin == 46) return false;
   /* Includes old battery pad GPIO42 and all present Board1 peripherals. */
   const int reserved[] = {0, 4, 5, 6, 7, 8, 9, 10, 11, 12, 15, 16, 17, 18, 19, 20, 42};

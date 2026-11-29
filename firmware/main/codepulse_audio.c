@@ -10,6 +10,9 @@ void codepulse_audio_stop(void) {}
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef CODEPULSE_V3_NO_PSRAM_AUDIO
+#include <math.h>
+#endif
 #include "audio_board_config.h"
 #include "audio_pin_policy.h"
 #include "device_config.h"
@@ -260,6 +263,44 @@ static void audio_task(void *arg) {
   }
   amp(false);s_task=NULL;vTaskDelete(NULL);
 }
+#ifdef CODEPULSE_V3_NO_PSRAM_AUDIO
+static void play_startup_chime_note(float freq_hz, uint32_t ms, float scale) {
+  int16_t buf[256];
+  const size_t total = (size_t)((uint64_t)CODEPULSE_AUDIO_RATE * ms / 1000U);
+  const size_t fade = (size_t)(CODEPULSE_AUDIO_RATE / 100U);
+  float phase = 0.0f;
+  const float step = 6.28318530718f * freq_hz / (float)CODEPULSE_AUDIO_RATE;
+  for (size_t done = 0; done < total; ) {
+    size_t chunk = total - done;
+    if (chunk > 128) chunk = 128;
+    for (size_t i = 0; i < chunk; ++i) {
+      size_t idx = done + i;
+      float env = 1.0f;
+      if (idx < fade) env = (float)idx / (float)fade;
+      else if (total - idx < fade) env = (float)(total - idx) / (float)fade;
+      int16_t s = (int16_t)(sinf(phase) * 24000.0f * scale * env);
+      buf[i * 2] = s;
+      buf[i * 2 + 1] = s;
+      phase += step;
+      if (phase >= 6.28318530718f) phase -= 6.28318530718f;
+    }
+    size_t written = 0;
+    i2s_channel_write(s_tx, buf, chunk * 4, &written, pdMS_TO_TICKS(250));
+    done += chunk;
+  }
+}
+static void play_startup_chime(void) {
+  if (i2s_channel_enable(s_tx) != ESP_OK) return;
+  amp(true);
+  vTaskDelay(pdMS_TO_TICKS(25));
+  play_startup_chime_note(523.25f, 120, 0.35f);
+  play_startup_chime_note(783.99f, 180, 0.35f);
+  vTaskDelay(pdMS_TO_TICKS(40));
+  amp(false);
+  i2s_channel_disable(s_tx);
+}
+#endif
+
 esp_err_t codepulse_audio_start(void) {
 #if defined(CODEPULSE_AUDIO_COMPILE_TEST)
   /* Build-only images can never drive an unverified PCB, even if flashed by mistake. */
@@ -272,7 +313,13 @@ esp_err_t codepulse_audio_start(void) {
   err=codepulse_device_identity_read(&identity);
   if(err!=ESP_OK){amp(false);return err;}
   memcpy(s_device_id,identity.device_id,sizeof(s_device_id));s_stopped=false;
-  if(xTaskCreate(audio_task,"desk_audio",20480,NULL,2,&s_task)!=pdPASS){s_stopped=true;amp(false);return ESP_ERR_NO_MEM;}
+#ifdef CODEPULSE_V3_NO_PSRAM_AUDIO
+  play_startup_chime();
+  const uint32_t stack_bytes = 10240;
+#else
+  const uint32_t stack_bytes = 20480;
+#endif
+  if(xTaskCreate(audio_task,"desk_audio",stack_bytes,NULL,2,&s_task)!=pdPASS){s_stopped=true;amp(false);return ESP_ERR_NO_MEM;}
   ESP_LOGI(TAG,"optional audio ready; capture requires dedicated talk button");return ESP_OK;
 }
 void codepulse_audio_stop(void) {s_stopped=true;amp(false);}

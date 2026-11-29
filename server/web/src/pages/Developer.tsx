@@ -1,10 +1,18 @@
-import type { PluginKind, PluginSetting } from '@codepulse/shared'
+import type { PluginCard, PluginKind, PluginSetting } from '@codepulse/shared'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import { api, type Developer as DeveloperInfo, type DevPlugin, type DevVersion } from '../api'
+import { EpdPreview } from '../EpdPreview'
 import { useAction, useAsync } from '../hooks'
 import { devSession } from '../session'
-import { LogoRow } from './LogoUpload'
+import { CardStudio } from '../studio/CardStudio'
+import { SettingsBuilder } from '../studio/SettingsBuilder'
+import {
+  createCardDraft,
+  protocolCardFromDraft,
+  type VisualCardDraft,
+} from '../studio/card-templates'
 import { Button, ErrorLine, Icon, State, type StateTone } from '../ui'
+import { LogoRow } from './LogoUpload'
 
 const versionState = (v: DevVersion, liveVersion: string | null): [string, StateTone] => {
   switch (v.state) {
@@ -42,6 +50,7 @@ function AuthPanel() {
             email: field('email'),
             name: field('name'),
             password: field('password'),
+            invite: field('invite'),
           })
         : await api.devLogin({ email: field('email'), password: field('password') })
       devSession.set(token)
@@ -55,13 +64,33 @@ function AuthPanel() {
           {registering ? '已有账号，去登录' : '没有账号，去注册'}
         </button>
       </div>
-      <p className="hint">开发者可以提交插件，通过审核后上架。</p>
+      <p className="hint">
+        {registering
+          ? '开发者账号采用邀请制：向平台管理员索取邀请码，一个邀请码只能注册一个账号。'
+          : '开发者可以提交插件，通过审核后上架。'}{' '}
+        <a href="#/guide">开发指南</a>
+      </p>
+      {registering && (
+        <Field label="邀请码">
+          {(id) => (
+            <input
+              id={id}
+              name="invite"
+              autoComplete="off"
+              spellCheck={false}
+              required
+              maxLength={64}
+              placeholder="CP-XXXX-XXXX-XXXX"
+            />
+          )}
+        </Field>
+      )}
       <Field label="邮箱">
         {(id) => <input id={id} name="email" type="email" autoComplete="email" required />}
       </Field>
       {registering && (
         <Field label="名称">
-          {(id) => <input id={id} name="name" autoComplete="nickname" required maxLength={40} />}
+          {(id) => <input id={id} name="name" autoComplete="nickname" required maxLength={32} />}
         </Field>
       )}
       <Field label="密码">
@@ -130,29 +159,31 @@ function CreateForm({ onCreated }: { onCreated: (secret: string) => void }) {
   }
   return (
     <form onSubmit={submit} className="inline-form">
-      <Field label="插件 ID">
-        {(id) => (
-          <input
-            id={id}
-            name="id"
-            required
-            placeholder="dev.wordaday"
-            pattern="[a-z0-9]+([.\-][a-z0-9]+)*"
-            minLength={3}
-            maxLength={40}
-          />
-        )}
-      </Field>
-      <Field label="名称">{(id) => <input id={id} name="name" required maxLength={40} />}</Field>
-      <Field label="简介">
-        {(id) => (
-          <input id={id} name="summary" required maxLength={60} placeholder="一行，最多 60 字" />
-        )}
-      </Field>
+      <div className="studio-three">
+        <Field label="插件 ID">
+          {(id) => (
+            <input
+              id={id}
+              name="id"
+              required
+              placeholder="dev.wordaday"
+              pattern="[a-z0-9]+([.\-][a-z0-9]+)*"
+              minLength={3}
+              maxLength={40}
+            />
+          )}
+        </Field>
+        <Field label="名称">{(id) => <input id={id} name="name" required maxLength={24} />}</Field>
+        <Field label="简介">
+          {(id) => (
+            <input id={id} name="summary" required maxLength={60} placeholder="一行，最多 60 字" />
+          )}
+        </Field>
+      </div>
       <ErrorLine reason={error} />
       <div className="form-foot">
         <Button primary busy={busy} type="submit">
-          创建
+          创建插件
         </Button>
       </div>
     </form>
@@ -175,13 +206,16 @@ function MyPlugins({
   plugins: DevPlugin[]
   reload: () => void
 }) {
-  const [creating, setCreating] = useState(false)
+  const [creating, setCreating] = useState(plugins.length === 0)
   const [secret, setSecret] = useState('')
   const logout = useAction()
   return (
     <div className="panel">
       <div className="panel-head">
-        <h2>我的插件</h2>
+        <div>
+          <h2>我的插件</h2>
+          <p className="meta">{`已登录 ${developer.email}`}</p>
+        </div>
         <div className="actions">
           <button
             type="button"
@@ -192,11 +226,10 @@ function MyPlugins({
             {logout.busy ? '…' : '退出'}
           </button>
           <Button compact onClick={() => setCreating(!creating)}>
-            新建插件
+            {creating ? '收起新建' : '新建插件'}
           </Button>
         </div>
       </div>
-      <p className="hint">{`已登录 ${developer.email}`}</p>
       {secret && <SecretNotice secret={secret} onDone={() => setSecret('')} />}
       {creating && (
         <CreateForm
@@ -208,52 +241,54 @@ function MyPlugins({
         />
       )}
       {plugins.length > 0 && (
-        <section aria-label="插件图标">
-          <h3 className="panel-sub">插件图标</h3>
-          <p className="hint">
-            PNG、JPEG 或 WebP，正方形，64–1024 像素，不超过 200 KB。上传后立即生效。
-          </p>
-          {plugins.map((p) => (
-            <LogoRow key={p.id} plugin={p} onChanged={reload} />
-          ))}
-        </section>
-      )}
-      <h3 className="panel-sub">版本</h3>
-      <div className="list dev" role="table" aria-label="我的插件">
-        <div className="list-head meta" role="row">
-          <span className="c-who">插件</span>
-          <span className="c-time">版本</span>
-          <span className="c-state">审核</span>
-        </div>
-        {plugins.length === 0 && (
-          <div className="list-row">
-            <span className="meta">还没有插件，先新建一个。</span>
+        <details className="field">
+          <summary>{`插件图标与历史版本（${plugins.length} 个插件）`}</summary>
+          <div className="dev-manage-grid">
+            <section aria-label="插件图标">
+              <h3 className="panel-sub">插件图标</h3>
+              <p className="hint">
+                PNG、JPEG 或 WebP，正方形，64–1024 像素，不超过 200 KB。上传后立即生效。
+              </p>
+              {plugins.map((p) => (
+                <LogoRow key={p.id} plugin={p} onChanged={reload} />
+              ))}
+            </section>
+            <section aria-label="已提交版本">
+              <h3 className="panel-sub">版本记录</h3>
+              <div className="list dev" role="table" aria-label="我的插件">
+                <div className="list-head meta" role="row">
+                  <span className="c-who">插件</span>
+                  <span className="c-time">版本</span>
+                  <span className="c-state">审核</span>
+                </div>
+                {plugins.flatMap((p) =>
+                  p.versions.length === 0
+                    ? [
+                        <div key={p.id} className="list-row" role="row">
+                          <PluginName plugin={p} />
+                          <span className="meta c-time">—</span>
+                          <div className="c-state meta">尚未提交版本</div>
+                        </div>,
+                      ]
+                    : p.versions.map((v) => {
+                        const [label, tone] = versionState(v, p.liveVersion)
+                        return (
+                          <div key={v.id} className="list-row" role="row">
+                            <PluginName plugin={p} />
+                            <span className="meta c-time">{v.version}</span>
+                            <div className="c-state">
+                              <State tone={tone}>{label}</State>
+                              {v.note && <div className="meta">{v.note}</div>}
+                            </div>
+                          </div>
+                        )
+                      }),
+                )}
+              </div>
+            </section>
           </div>
-        )}
-        {plugins.flatMap((p) =>
-          p.versions.length === 0
-            ? [
-                <div key={p.id} className="list-row" role="row">
-                  <PluginName plugin={p} />
-                  <span className="meta c-time">—</span>
-                  <div className="c-state meta">尚未提交版本</div>
-                </div>,
-              ]
-            : p.versions.map((v) => {
-                const [label, tone] = versionState(v, p.liveVersion)
-                return (
-                  <div key={v.id} className="list-row" role="row">
-                    <PluginName plugin={p} />
-                    <span className="meta c-time">{v.version}</span>
-                    <div className="c-state">
-                      <State tone={tone}>{label}</State>
-                      {v.note && <div className="meta">{v.note}</div>}
-                    </div>
-                  </div>
-                )
-              }),
-        )}
-      </div>
+        </details>
+      )}
     </div>
   )
 }
@@ -266,27 +301,34 @@ function parseJson(label: string, text: string): unknown {
   }
 }
 
-function SubmitForm({ plugins, onSubmitted }: { plugins: DevPlugin[]; onSubmitted: () => void }) {
+function SubmitStudio({
+  plugins,
+  onSubmitted,
+}: {
+  plugins: DevPlugin[]
+  onSubmitted: () => void
+}) {
   const [pluginId, setPluginId] = useState('')
   const [kind, setKind] = useState<Exclude<PluginKind, 'builtin'>>('pack')
   const [version, setVersion] = useState('1.0.0')
   const [refreshMinutes, setRefreshMinutes] = useState(60)
   const [description, setDescription] = useState('')
-  const [cards, setCards] = useState(
-    '[\n  {"id":"w-001","source":"每日一词","text":"serendipity：意外发现美好事物的运气。"}\n]',
-  )
+  const [drafts, setDrafts] = useState<VisualCardDraft[]>(() => [createCardDraft('text', 0)])
+  const [cardMode, setCardMode] = useState<'visual' | 'json'>('visual')
+  const [rawCardsJson, setRawCardsJson] = useState('')
   const [endpoint, setEndpoint] = useState('')
-  const [settings, setSettings] = useState('[]')
+  const [settings, setSettings] = useState<PluginSetting[]>([])
   const test = useAction()
   const submit = useAction()
-  const [result, setResult] = useState<{ count: number; error: string; lines: string[] } | null>(
-    null,
-  )
+  const [result, setResult] = useState<{ cards: PluginCard[]; error: string } | null>(null)
 
-  // Falls back to the first plugin until the developer picks one (the list loads late).
   const plugin = plugins.find((p) => p.id === pluginId) ?? plugins[0]
   const draft = () => {
-    if (!plugin) throw new Error('请先新建并选择一个插件')
+    if (!plugin) throw new Error('请先在上方新建一个插件')
+    const cardsPayload =
+      cardMode === 'json'
+        ? (parseJson('卡片 JSON', rawCardsJson) as unknown[])
+        : drafts.map(protocolCardFromDraft)
     return {
       manifest: {
         id: plugin.id,
@@ -296,110 +338,152 @@ function SubmitForm({ plugins, onSubmitted }: { plugins: DevPlugin[]; onSubmitte
         description,
         kind,
         refreshMinutes,
-        settings: parseJson('设置项', settings) as PluginSetting[],
+        settings,
       },
-      ...(kind === 'pack'
-        ? { cards: parseJson('卡片 JSON', cards) as unknown[] }
-        : { endpoint: endpoint.trim() }),
+      ...(kind === 'pack' ? { cards: cardsPayload } : { endpoint: endpoint.trim() }),
     }
   }
 
+  const sampleWebhookBody = JSON.stringify(
+    {
+      v: 1,
+      pluginId: plugin?.id ?? 'dev.example',
+      version: version.trim() || '1.0.0',
+      settings: Object.fromEntries(settings.map((s) => [s.key, s.default])),
+      locale: 'zh-CN',
+      now: 1795935600000,
+    },
+    null,
+    2,
+  )
+
   return (
-    <div className="panel">
+    <div className="panel studio-panel">
       <div className="panel-head">
-        <h2>提交新版本</h2>
+        <div>
+          <h2>可视化版本工坊</h2>
+          <p className="meta">
+            支持文字、清单、概念、提问、头条、三色海报画板与图片转三色位图，随时可切换 JSON 源码。
+          </p>
+        </div>
       </div>
-      <Field label="插件">
-        {(id) => (
-          <select id={id} value={plugin?.id ?? ''} onChange={(e) => setPluginId(e.target.value)}>
-            {plugins.map((p) => (
-              <option key={p.id} value={p.id}>
-                {`${p.name}（${p.id}）`}
-              </option>
-            ))}
-          </select>
-        )}
-      </Field>
-      <Field label="版本">
-        {(id) => (
-          <input
-            id={id}
-            value={version}
-            onChange={(e) => setVersion(e.target.value)}
-            placeholder="1.0.0"
-          />
-        )}
-      </Field>
-      <Field label="类型">
-        {(id) => (
-          <select id={id} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
-            <option value="pack">内容包：上传卡片 JSON</option>
-            <option value="webhook">Webhook：填写 HTTPS 接口</option>
-          </select>
-        )}
-      </Field>
-      <Field label="刷新间隔（分钟，15–1440）">
-        {(id) => (
-          <input
-            id={id}
-            type="number"
-            min={15}
-            max={1440}
-            value={refreshMinutes}
-            onChange={(e) => setRefreshMinutes(e.target.valueAsNumber)}
-          />
-        )}
-      </Field>
-      <Field label="说明">
-        {(id) => (
-          <textarea id={id} value={description} onChange={(e) => setDescription(e.target.value)} />
-        )}
-      </Field>
-      {kind === 'pack' ? (
-        <Field label="卡片 JSON">
-          {(id) => <textarea id={id} value={cards} onChange={(e) => setCards(e.target.value)} />}
+
+      <div className="studio-meta-grid">
+        <Field label="目标插件">
+          {(id) => (
+            <select id={id} value={plugin?.id ?? ''} onChange={(e) => setPluginId(e.target.value)}>
+              {plugins.length === 0 && <option value="">请先在上方新建插件</option>}
+              {plugins.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {`${p.name}（${p.id}）`}
+                </option>
+              ))}
+            </select>
+          )}
         </Field>
-      ) : (
-        <Field label="接口地址">
+        <Field label="版本号">
           {(id) => (
             <input
               id={id}
-              type="url"
-              value={endpoint}
-              onChange={(e) => setEndpoint(e.target.value)}
-              placeholder="https://example.com/codepulse/cards"
+              value={version}
+              onChange={(e) => setVersion(e.target.value)}
+              placeholder="1.0.0"
             />
           )}
         </Field>
-      )}
-      <details className="field">
-        <summary>高级：设置项</summary>
-        <Field label="设置项 JSON">
+        <Field label="插件类型">
           {(id) => (
-            <textarea id={id} value={settings} onChange={(e) => setSettings(e.target.value)} />
+            <select id={id} value={kind} onChange={(e) => setKind(e.target.value as typeof kind)}>
+              <option value="pack">内容包：可视化卡片工坊</option>
+              <option value="webhook">Webhook：实时 HTTPS 接口</option>
+            </select>
           )}
         </Field>
+        <Field label="刷新间隔（15–1440 分钟）">
+          {(id) => (
+            <input
+              id={id}
+              type="number"
+              min={15}
+              max={1440}
+              value={refreshMinutes}
+              onChange={(e) => setRefreshMinutes(e.target.valueAsNumber)}
+            />
+          )}
+        </Field>
+      </div>
+
+      <Field label="插件详细说明（最多 600 字，展示在商店详情页）">
+        {(id) => (
+          <textarea
+            id={id}
+            className="studio-desc"
+            maxLength={600}
+            value={description}
+            onChange={(e) => setDescription(e.target.value)}
+            placeholder="介绍插件的内容来源、更新节奏和适合的场景…"
+          />
+        )}
+      </Field>
+
+      {kind === 'pack' ? (
+        <CardStudio
+          drafts={drafts}
+          onDraftsChange={setDrafts}
+          mode={cardMode}
+          onModeChange={setCardMode}
+          rawJson={rawCardsJson}
+          onRawJsonChange={setRawCardsJson}
+        />
+      ) : (
+        <div className="studio-section">
+          <Field label="Webhook 接口地址（HTTPS）">
+            {(id) => (
+              <input
+                id={id}
+                type="url"
+                value={endpoint}
+                onChange={(e) => setEndpoint(e.target.value)}
+                placeholder="https://example.com/codepulse/cards"
+              />
+            )}
+          </Field>
+          <details className="field">
+            <summary>查看平台请求体示例（含当前默认设置项）</summary>
+            <pre className="guide-code">
+              <code>{sampleWebhookBody}</code>
+            </pre>
+          </details>
+        </div>
+      )}
+
+      <details className="field" open={kind === 'webhook' || settings.length > 0}>
+        <summary>{`用户可调设置项（${settings.length} 项）`}</summary>
+        <SettingsBuilder settings={settings} onChange={setSettings} />
       </details>
+
       <ErrorLine reason={test.error || submit.error} />
       {result && (
-        <div className="notice" role="status">
+        <div className="notice studio-result" role="status">
           {result.error ? (
             <>
-              <State tone="bad">生成失败</State>
+              <State tone="bad">服务端试生成失败</State>
               <div className="meta">{result.error}</div>
             </>
           ) : (
             <>
-              <State tone="ok">{`已生成 ${result.count} 张卡片，格式通过校验`}</State>
-              <ol className="test-cards">
-                {result.lines.map((line, i) => (
-                  <li key={i}>{line}</li>
-                ))}
-              </ol>
+              <State tone="ok">{`服务端校验通过，共返回 ${result.cards.length} 张有效卡片`}</State>
+              <EpdPreview
+                cards={result.cards}
+                error=""
+                label={plugin?.name ?? '测试结果'}
+                caption="以上为服务端实际校验并返回的卡片结果。"
+              />
             </>
           )}
         </div>
       )}
+
       <div className="form-foot">
         <Button
           busy={test.busy}
@@ -408,15 +492,11 @@ function SubmitForm({ plugins, onSubmitted }: { plugins: DevPlugin[]; onSubmitte
               setResult(null)
               const body = draft()
               const { cards, error } = await api.testPlugin(body.manifest.id, body)
-              setResult({
-                count: cards.length,
-                error,
-                lines: cards.map((c) => `${c.source}：${c.text}`),
-              })
+              setResult({ cards, error })
             })
           }
         >
-          测试生成
+          服务端测试生成
         </Button>
         <Button
           primary
@@ -450,18 +530,16 @@ export function Developer({
   if (!developer) return <AuthPanel />
   const plugins = mine.data ?? []
   return (
-    <>
+    <div className="stack">
       <ErrorLine title="加载失败" reason={mine.error} />
-      <section className="split">
-        <MyPlugins developer={developer} plugins={plugins} reload={mine.reload} />
-        <SubmitForm
-          plugins={plugins}
-          onSubmitted={() => {
-            notify('已提交，等待审核')
-            mine.reload()
-          }}
-        />
-      </section>
-    </>
+      <MyPlugins developer={developer} plugins={plugins} reload={mine.reload} />
+      <SubmitStudio
+        plugins={plugins}
+        onSubmitted={() => {
+          notify('已提交，等待审核')
+          mine.reload()
+        }}
+      />
+    </div>
   )
 }

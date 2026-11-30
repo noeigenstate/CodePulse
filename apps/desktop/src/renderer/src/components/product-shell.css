@@ -1006,6 +1006,10 @@
 .product-frame .product-rail.is-collapsed .product-settings-row { flex-direction:column; align-items:stretch; }
 .product-frame .product-rail.is-collapsed .product-language-toggle > span:not(.product-tip):not([data-active='true']) { display:none; }
 @media (max-height:540px) {
-  .product-frame.has-window-controls .product-rail { gap:8px; padding-bottom:8px; }
-  .product-frame.has-window-controls .product-nav-group:not(:first-child) .product-nav-group-label { padding-top:8px; }
+  /* Six pages plus the footer must fit the 480px minimum window, so the gaps tighten. */
+  .product-frame.has-window-controls .product-rail { gap:4px; padding-bottom:8px; }
+  .product-frame.has-window-controls :is(.product-rail nav, .product-nav-group) { gap:2px; }
+  .product-frame.has-window-controls .product-rail-footer { gap:4px; }
+  .product-frame.has-window-controls .product-nav-group-label { padding-bottom:2px; }
+  .product-frame.has-window-controls .product-nav-group:not(:first-child) .product-nav-group-label { padding-top:4px; }
 }

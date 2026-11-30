@@ -1497,7 +1497,7 @@ app.whenReady().then(async () => {
       ['true', '收起侧边栏', '0'],
     )
     const expandedNames = await railNames()
-    assert.equal(expandedNames.length, 6, 'five pages and Settings')
+    assert.equal(expandedNames.length, 7, 'six pages and Settings')
     const navigationTops = () =>
       main!.webContents.executeJavaScript(
         `Array.from(document.querySelectorAll('.product-rail nav button')).map(row=>row.getBoundingClientRect().top)`,

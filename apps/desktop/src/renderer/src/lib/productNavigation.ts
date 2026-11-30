@@ -22,5 +22,6 @@ export const PRODUCT_NAV: {
   { id: 'overlay', label: '悬浮窗', english: 'Overlay', icon: 'hud', group: 'workspace' },
   { id: 'ink', label: '墨水屏设备', english: 'E-paper Device', icon: 'ink', group: 'devices' },
   { id: 'plugins', label: '插件', english: 'Plugins', icon: 'plugins', group: 'devices' },
+  { id: 'developer', label: '开发者', english: 'Developer', icon: 'developer', group: 'devices' },
   { id: 'usage', label: '用量与费用', english: 'Usage & cost', icon: 'usage', group: 'analytics' },
 ]

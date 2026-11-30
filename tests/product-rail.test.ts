@@ -411,12 +411,12 @@ test('sidebar groups name their rows in the approved order in both languages', a
     [
       'zh',
       ['工作空间', '设备与扩展', '数据分析'],
-      ['工作台', '悬浮窗', '墨水屏设备', '插件', '用量与费用'],
+      ['工作台', '悬浮窗', '墨水屏设备', '插件', '开发者', '用量与费用'],
     ],
     [
       'en',
       ['Workspace', 'Devices &amp; extensions', 'Analytics'],
-      ['Workbench', 'Overlay', 'E-paper Device', 'Plugins', 'Usage &amp; cost'],
+      ['Workbench', 'Overlay', 'E-paper Device', 'Plugins', 'Developer', 'Usage &amp; cost'],
     ],
   ] as const) {
     const html = frame({ locale })
@@ -431,7 +431,7 @@ test('sidebar groups name their rows in the approved order in both languages', a
       Array.from(
         html.matchAll(/class="product-nav-label">([^<]+)<\/span>/g),
         ([, label]) => label,
-      ).slice(0, 5),
+      ).slice(0, 6),
       pages,
     )
     for (const id of ['workspace', 'devices', 'analytics']) {

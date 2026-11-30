@@ -8,6 +8,7 @@ export const PRODUCT_VIEWS = [
   'usage',
   'ambient',
   'plugins',
+  'developer',
   'assistant',
   'settings',
   'overview',
@@ -129,16 +130,18 @@ export function productDestination(
   view: ProductView,
   target: PresentationTarget = 'desktop',
 ): {
-  page: SurfaceView | 'usage' | 'plugins' | 'settings'
+  page: SurfaceView | 'usage' | 'plugins' | 'developer' | 'settings'
   pluginId?: 'local:todo'
 } {
   if (view === 'plugins' || view === 'ambient' || view === 'assistant')
     return { page: 'plugins', ...(view === 'assistant' ? { pluginId: 'local:todo' as const } : {}) }
-  return { page: canonicalProductView(view, target) as SurfaceView | 'usage' | 'settings' }
+  return {
+    page: canonicalProductView(view, target) as SurfaceView | 'usage' | 'developer' | 'settings',
+  }
 }
 export function productTargets(view: ProductView): readonly PresentationTarget[] {
   if (view === 'ambient' || view === 'assistant' || view === 'plugins') return ['ink']
-  if (view === 'settings' || view === 'usage') return []
+  if (view === 'settings' || view === 'usage' || view === 'developer') return []
   return PRESENTATION_TARGETS
 }
 export function targetForProductView(

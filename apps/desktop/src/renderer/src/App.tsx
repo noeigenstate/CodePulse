@@ -2,6 +2,7 @@ import { ProductFrame, useProductNavigation } from './components/ProductFrame.js
 import { ProductControl } from './components/ProductControl.js'
 import { ScreenWorkbench } from './components/ScreenWorkbench.js'
 import { PluginManager } from './components/PluginManager.js'
+import { PluginStore } from './components/PluginStore.js'
 /**
  * Dashboard 根组件。布局包含头部、agent 卡片网格与通知栏，
  * 并驱动高频时钟，使耗时与相对时间保持实时。
@@ -363,6 +364,11 @@ export function App(): JSX.Element {
               product={product}
               locale={locale}
             />
+          </section>
+        )}
+        {product.visited.has('developer') && (
+          <section className="product-page" hidden={destination.page !== 'developer'}>
+            <PluginStore route="#/developer" />
           </section>
         )}
         {product.visited.has('settings') && (

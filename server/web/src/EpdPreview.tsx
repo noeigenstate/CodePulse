@@ -112,7 +112,11 @@ function CardBody({ card }: { card: PluginCard }) {
             <span>{life.condition}</span>
           </div>
           <div className="epd-hero">{`${life.low}° / ${life.high}°`}</div>
-          <p>{[life.wind, life.humidity && `湿度 ${life.humidity}%`, life.air && `空气 ${life.air}`].filter(Boolean).join(' · ')}</p>
+          <p>
+            {[life.wind, life.humidity && `湿度 ${life.humidity}%`, life.air && `空气 ${life.air}`]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
         </div>
       )
     }
@@ -124,7 +128,11 @@ function CardBody({ card }: { card: PluginCard }) {
             <span>{life.percent || life.change}</span>
           </div>
           <div className="epd-hero">{life.hero}</div>
-          <p>{[life.low && `低 ${life.low}`, life.high && `高 ${life.high}`, life.source].filter(Boolean).join(' · ')}</p>
+          <p>
+            {[life.low && `低 ${life.low}`, life.high && `高 ${life.high}`, life.source]
+              .filter(Boolean)
+              .join(' · ')}
+          </p>
         </div>
       )
     }

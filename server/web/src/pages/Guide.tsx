@@ -1,3 +1,5 @@
+import { sitePage } from '../store'
+
 const FULL_GUIDE =
   'https://github.com/noeigenstate/CodePulse/blob/main/docs/PLUGIN-DEVELOPER-GUIDE.md'
 
@@ -12,7 +14,7 @@ const steps: [string, string][] = [
     '填写插件 ID（3–40 位小写字母、数字，可用 . 或 - 分隔，创建后不能改）、名称和简介。接口插件的签名密钥只在这时显示一次，请立即保存。',
   ],
   ['做卡片', '内容包直接上传 1–60 张卡片；接口插件提供 HTTPS 地址，由平台按刷新间隔调用。'],
-  ['测试生成', '在「提交新版本」里点「测试生成」，看实际生成的卡片或错误，不影响线上版本。'],
+  ['测试生成', '在插件的工作区底部点「测试生成」，看实际生成的卡片或错误，不影响线上版本。'],
   [
     '提交审核',
     '审核通过后上架，已安装的用户自动更新；退回时能看到原因，改好后用更高的版本号重新提交。',
@@ -39,6 +41,20 @@ X-CodePulse-Signature: sha256=<HMAC-SHA256(密钥, 时间戳 + "." + 原始请�
   "settings": { "level": "cet4" }, "locale": "zh-CN", "now": 1794110400000 }
 
 → 200 { "cards": [ { "id": "word-2026-11-23", "source": "每日一词", "text": "abandon：放弃" } ] }`
+
+/** Opens the guide as its own browser page; the desktop hands new windows to the system browser. */
+export function GuideLink({ inline }: { inline?: boolean }) {
+  return (
+    <a
+      className={inline ? undefined : 'link'}
+      href={sitePage('#/guide')}
+      target="_blank"
+      rel="noreferrer"
+    >
+      开发指南
+    </a>
+  )
+}
 
 /** A short, always-available version of docs/PLUGIN-DEVELOPER-GUIDE.md. */
 export function Guide() {

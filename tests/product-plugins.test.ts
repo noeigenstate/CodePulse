@@ -43,6 +43,7 @@ test('surface navigation and legacy links resolve against the selected target', 
       ['overlay', '悬浮窗', 'Overlay', 'workspace'],
       ['ink', '墨水屏设备', 'E-paper Device', 'devices'],
       ['plugins', '插件', 'Plugins', 'devices'],
+      ['developer', '开发者', 'Developer', 'devices'],
       ['usage', '用量与费用', 'Usage & cost', 'analytics'],
     ],
   )

@@ -116,7 +116,9 @@ export function SettingsBuilder({
       ) : (
         <div className="settings-list">
           {settings.length === 0 && (
-            <p className="meta">暂无用户设置项。适合纯内容包；如需让用户填城市、主题或数量，点下方添加。</p>
+            <p className="meta">
+              暂无用户设置项。适合纯内容包；如需让用户填城市、主题或数量，点下方添加。
+            </p>
           )}
           {settings.map((item, idx) => (
             <div key={idx} className="setting-card">
@@ -300,7 +302,10 @@ export function SettingsBuilder({
 
           {settings.length < MAX_SETTINGS && (
             <div className="actions">
-              <Button compact onClick={() => onChange([...settings, defaultSetting('text', settings.length)])}>
+              <Button
+                compact
+                onClick={() => onChange([...settings, defaultSetting('text', settings.length)])}
+              >
                 + 添加设置项
               </Button>
             </div>

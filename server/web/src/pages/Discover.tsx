@@ -1,13 +1,12 @@
 import type { PluginKind } from '@codepulse/shared'
-import { useState, type ReactNode } from 'react'
+import { useState } from 'react'
 import { countText, kindName } from '../format'
 import type { Store } from '../store'
 import { Icon, State } from '../ui'
 
 const kinds: (PluginKind | 'all')[] = ['all', 'builtin', 'pack', 'webhook']
 
-/** `lead` is the page switcher, which the embedded page puts on the filter row. */
-export function Discover({ store, lead }: { store: Store; lead?: ReactNode }) {
+export function Discover({ store }: { store: Store }) {
   const [kind, setKind] = useState<PluginKind | 'all'>('all')
   const [query, setQuery] = useState('')
   const q = query.trim().toLowerCase()
@@ -21,7 +20,6 @@ export function Discover({ store, lead }: { store: Store; lead?: ReactNode }) {
   return (
     <section>
       <div className="filters">
-        {lead}
         <div className="chips" role="group" aria-label="按类型筛选">
           {kinds.map((k) => (
             <button

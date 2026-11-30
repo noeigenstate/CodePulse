@@ -57,6 +57,7 @@ export function ProductIcon({ name }: { name: string }): JSX.Element {
         <path d="M14 17h7M17.5 14v7" />
       </>
     ),
+    developer: <path d="m8 7-5 5 5 5M16 7l5 5-5 5M13.5 4l-3 16" />,
     usage: <path d="M4 3v17h17M8 16v-5M13 16V7M18 16V4" />,
     tasks: (
       <>

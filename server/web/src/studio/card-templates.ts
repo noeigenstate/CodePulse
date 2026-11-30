@@ -8,8 +8,17 @@ import {
   type PluginCard,
 } from '@codepulse/shared'
 import { DEFAULT_POSTER, type PosterConfig } from './bwr-pack.js'
+import { canvasText, templateElements, type FreeElement } from './free-elements.js'
 
-export type VisualCardKind = 'text' | 'items' | 'concept' | 'prompt' | 'news' | 'poster' | 'image'
+export type VisualCardKind =
+  | 'canvas'
+  | 'text'
+  | 'items'
+  | 'concept'
+  | 'prompt'
+  | 'news'
+  | 'poster'
+  | 'image'
 
 export interface ChecklistRow {
   title: string
@@ -27,6 +36,8 @@ export interface VisualCardDraft {
   prompt: Omit<LifePrompt, 'v' | 'kind'>
   news: Omit<LifeNews, 'v' | 'kind'>
   poster: PosterConfig
+  /** The free canvas's elements, bottom to top; `imageHex` and `red` are packed from them. */
+  canvas: FreeElement[]
   imageHex: string
   red?: AmbientRedPlane
 }
@@ -38,12 +49,13 @@ export interface CardTemplateMeta {
 }
 
 export const CARD_TEMPLATES: CardTemplateMeta[] = [
+  { kind: 'canvas', label: '自由画布', hint: '文字、形状、手绘、图片、二维码随意摆放' },
   { kind: 'text', label: '每日一句', hint: '标题 + 正文' },
   { kind: 'items', label: '清单打卡', hint: '最多 6 条，可标红' },
   { kind: 'concept', label: '概念卡片', hint: '词条 + 定义 + 例句' },
   { kind: 'prompt', label: '一分钟提问', hint: '大字主问 + 追问' },
   { kind: 'news', label: '资讯头条', hint: '1–4 条标题与来源' },
-  { kind: 'poster', label: '三色海报', hint: '自由排版出黑白红图' },
+  { kind: 'poster', label: '三色海报', hint: '填写固定版式出黑白红图' },
   { kind: 'image', label: '图片转三色', hint: '上传 PNG/JPG 自动抖动' },
 ]
 
@@ -89,9 +101,14 @@ export function createCardDraft(kind: VisualCardKind, index: number): VisualCard
     prompt: defaultPrompt(),
     news: defaultNews(),
     poster: { ...DEFAULT_POSTER },
+    canvas: [],
     imageHex: '',
   }
   switch (kind) {
+    case 'canvas': {
+      const canvas = templateElements('poster')
+      return { ...base, source: '我的画布', text: canvasText(canvas), canvas }
+    }
     case 'text':
       return base
     case 'items':
@@ -142,6 +159,7 @@ export function protocolCardFromDraft(draft: VisualCardDraft): Record<string, un
     if (draft.kind === 'prompt') return draft.prompt.question.filter(Boolean).join('')
     if (draft.kind === 'news') return draft.news.headlines[0]?.title || source
     if (draft.kind === 'poster') return draft.poster.headline || draft.poster.body || source
+    if (draft.kind === 'canvas') return canvasText(draft.canvas) || source
     return source
   })()
 
@@ -196,6 +214,7 @@ export function protocolCardFromDraft(draft: VisualCardDraft): Record<string, un
           })),
         } satisfies LifeNews,
       }
+    case 'canvas':
     case 'poster':
     case 'image':
       return {
@@ -206,14 +225,20 @@ export function protocolCardFromDraft(draft: VisualCardDraft): Record<string, un
   }
 }
 
-export function previewCardFromDraft(draft: VisualCardDraft, now = Date.now()): {
+export function previewCardFromDraft(
+  draft: VisualCardDraft,
+  now = Date.now(),
+): {
   preview: PluginCard
   valid: boolean
   reason: string
 } {
   const raw = { ...protocolCardFromDraft(draft), expiresAt: now + 3600000 }
   const normalized = normalizePluginCard(raw, now)
-  if (normalized) return { preview: normalized, valid: true, reason: '' }
+  // A bitmap card whose bitmap is missing would otherwise pass as a plain text card.
+  const bitmapKind = draft.kind === 'canvas' || draft.kind === 'poster' || draft.kind === 'image'
+  if (normalized && (draft.imageHex || !bitmapKind))
+    return { preview: normalized, valid: true, reason: '' }
 
   // Produce a helpful Chinese hint when local validation fails.
   const reason = diagnoseDraft(draft)
@@ -243,9 +268,11 @@ export function previewCardFromDraft(draft: VisualCardDraft, now = Date.now()): 
     ...(draft.kind === 'news'
       ? { life: { v: 1, kind: 'news', headlines: draft.news.headlines } as DeviceLife }
       : {}),
-    ...((draft.kind === 'poster' || draft.kind === 'image') && draft.imageHex
-      ? { imageHex: draft.imageHex, ...(draft.red ? { red: draft.red } : {}) }
-      : {}),
+    ...(draft.kind !== 'canvas' && draft.kind !== 'poster' && draft.kind !== 'image'
+      ? {}
+      : draft.imageHex
+        ? { imageHex: draft.imageHex, ...(draft.red ? { red: draft.red } : {}) }
+        : {}),
   }
   return { preview, valid: false, reason }
 }
@@ -292,6 +319,7 @@ function diagnoseDraft(draft: VisualCardDraft): string {
     }
     if (draft.news.headlines.some((h) => len(h.source) > 8)) return '头条来源不超过 8 字'
   }
+  if (draft.kind === 'canvas' && !draft.imageHex) return '画布还在生成位图，请稍候'
   if ((draft.kind === 'image' || draft.kind === 'poster') && !draft.imageHex) {
     return draft.kind === 'image' ? '请先上传一张 PNG / JPEG / WebP 图片' : '请填写海报内容生成位图'
   }

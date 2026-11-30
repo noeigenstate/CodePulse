@@ -16,7 +16,6 @@ const tabs = [
   ['discover', '发现'],
   ['installed', '已安装'],
   ['developer', '开发者'],
-  ['guide', '开发指南'],
   ['review', '审核'],
 ] as const
 
@@ -47,14 +46,22 @@ export function App() {
   const admin = devToken !== '' && developer.data?.admin === true
   const reviews = useAsync(() => (admin ? api.reviews() : Promise.resolve([])), [admin])
 
-  // Tabs a viewer cannot use (review for non-admins, installed when embedded) fall back to the
-  // catalog, so a stale or hand-typed hash never lands on a hidden page.
-  const visibleTabs = tabs.filter(([id]) =>
-    id === 'review' ? admin : id === 'installed' ? !EMBEDDED : true,
-  )
   const route = useRoute()
+  // The desktop has its own entries for the catalog and the developer centre, so embedded the page
+  // shows no switcher: the developer centre links to the review page and that page links back.
+  // A tab a viewer cannot use falls back to the catalog, so a stale hash never lands on a hidden page.
+  const developerSide = route.page === 'developer' || route.page === 'review'
+  const visibleTabs = tabs.filter(([id]) =>
+    id === 'review'
+      ? admin && (!EMBEDDED || developerSide)
+      : EMBEDDED
+        ? id === 'developer' && developerSide
+        : true,
+  )
   const current: Route =
-    route.page === 'plugin' || visibleTabs.some(([id]) => id === route.page)
+    route.page === 'plugin' ||
+    (route.page === 'guide' && !EMBEDDED) ||
+    visibleTabs.some(([id]) => id === route.page)
       ? route
       : { page: 'discover' }
 
@@ -75,8 +82,6 @@ export function App() {
     review: admin ? reviews.data?.length : undefined,
   }
 
-  // Embedded, the desktop already shows a tab row above, so pages switch with a segmented control
-  // that sits on the catalog's filter row instead of a second row of tabs.
   const tabList = (
     <div className={EMBEDDED ? 'seg' : 'tabs'} role="tablist" aria-label="插件页面">
       {visibleTabs.map(([id, label]) => (
@@ -93,14 +98,29 @@ export function App() {
       ))}
     </div>
   )
-  const tabsInCatalog = EMBEDDED && current.page === 'discover'
 
   const view = () => {
     if (current.page === 'developer')
-      return <Developer developer={devToken ? developer.data : null} notify={notify} />
-    if (current.page === 'guide') return <Guide />
+      return (
+        <Developer
+          developer={devToken ? developer.data : null}
+          reviews={admin ? (reviews.data?.length ?? 0) : undefined}
+          notify={notify}
+        />
+      )
     if (current.page === 'review')
-      return <ReviewPage reviews={reviews.data ?? []} reload={reviews.reload} notify={notify} />
+      return (
+        <>
+          {EMBEDDED && (
+            <div>
+              <a className="link" href="#/developer">
+                ← 开发者中心
+              </a>
+            </div>
+          )}
+          <ReviewPage reviews={reviews.data ?? []} reload={reviews.reload} notify={notify} />
+        </>
+      )
     if (!store) {
       const error = plugins.error || installs.error
       const retry = () => {
@@ -111,8 +131,26 @@ export function App() {
     }
     if (current.page === 'plugin') return <Detail key={current.id} id={current.id} store={store} />
     if (current.page === 'installed') return <Installed store={store} />
-    return <Discover store={store} lead={tabsInCatalog ? tabList : undefined} />
+    return <Discover store={store} />
   }
+
+  // The guide is a page of its own, opened in the browser from the developer page.
+  if (current.page === 'guide')
+    return (
+      <main className="store">
+        <header className="page-header">
+          <div>
+            <h1>插件开发指南</h1>
+            <p>
+              <a className="link" href="#/developer">
+                前往开发者中心
+              </a>
+            </p>
+          </div>
+        </header>
+        <Guide />
+      </main>
+    )
 
   return (
     <main className="store">
@@ -133,9 +171,7 @@ export function App() {
               </div>
             </header>
           )}
-          {!tabsInCatalog && (
-            <div className={EMBEDDED ? 'toolbar embedded' : 'toolbar'}>{tabList}</div>
-          )}
+          {!EMBEDDED && <div className="toolbar">{tabList}</div>}
         </>
       )}
       {view()}

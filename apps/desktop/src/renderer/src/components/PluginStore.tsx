@@ -6,6 +6,9 @@ import './plugin-store.css'
 const rendererTheme = () =>
   document.documentElement.dataset.theme === 'dark' ? ('dark' as const) : ('light' as const)
 
+/** The market and the developer centre are separate frames of one site; each keeps its own pages. */
+const developerSide = (hash: string) => /^#\/(developer|review)/.test(hash)
+
 const MISMATCH = '平台地址与构建配置不一致，请使用同一平台地址重新构建。'
 
 export function PluginStore({ route }: { route?: string }): JSX.Element {
@@ -66,10 +69,14 @@ export function PluginStore({ route }: { route?: string }): JSX.Element {
   useEffect(
     () =>
       window.codepulse.onPluginsLocation((next) => {
-        if (storeLocation.current && new URL(next).origin === new URL(storeLocation.current).origin)
+        if (
+          storeLocation.current &&
+          new URL(next).origin === new URL(storeLocation.current).origin &&
+          developerSide(new URL(next).hash) === developerSide(route ?? '')
+        )
           storeLocation.current = next
       }),
-    [],
+    [route],
   )
   useEffect(
     () =>

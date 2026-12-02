@@ -1,5 +1,5 @@
 import type { PluginCard, PluginKind, PluginSetting } from '@codepulse/shared'
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { dateTime } from '../format'
 import { api, type Developer as DeveloperInfo, type DevPlugin, type DevVersion } from '../api'
 import { EpdPreview } from '../EpdPreview'
@@ -363,7 +363,15 @@ function Workspace({
   const test = useAction()
   const submit = useAction()
   const [result, setResult] = useState<{ cards: PluginCard[]; error: string } | null>(null)
-  const set = (change: Partial<VersionWork>) => onWork({ ...work, ...change })
+  const [modeSlot, setModeSlot] = useState<HTMLSpanElement | null>(null)
+  // Builds on the latest change, not on this render's `work`, so two changes made in one event
+  // (before React re-renders) both survive.
+  const latest = useRef(work)
+  latest.current = work
+  const set = (change: Partial<VersionWork>) => {
+    latest.current = { ...latest.current, ...change }
+    onWork(latest.current)
+  }
   const [stateLabel, stateTone] = pluginState(plugin)
 
   const draft = () => ({
@@ -418,18 +426,20 @@ function Workspace({
 
   return (
     <>
-      <div>
-        <button type="button" className="link" onClick={onBack}>
+      {/* One compact row, so the card preview is reached within the first screen. */}
+      <div className="dev-work-head">
+        <button type="button" className="link dev-back" onClick={onBack}>
           ← 我的插件
         </button>
-      </div>
-      <div className="dev-work-head">
-        <Icon name={plugin.name} logoUrl={plugin.logoUrl} />
-        <div>
-          <h2 className="dev-title">{plugin.name}</h2>
-          <div className="dev-work-meta">
-            <code>{plugin.id}</code>
-            <State tone={stateTone}>{stateLabel}</State>
+        {/* Icon and name wrap as one, so a narrow window never parts them. */}
+        <div className="dev-work-id">
+          <Icon name={plugin.name} logoUrl={plugin.logoUrl} />
+          <div className="dev-work-name">
+            <h2 className="dev-title">{plugin.name}</h2>
+            <div className="dev-work-meta">
+              <code>{plugin.id}</code>
+              <State tone={stateTone}>{stateLabel}</State>
+            </div>
           </div>
         </div>
       </div>
@@ -460,24 +470,29 @@ function Workspace({
                 : '平台按刷新间隔调用你的服务器，由它返回卡片。'}
             </p>
           </div>
-          <select
-            className="dev-kind"
-            aria-label="内容来源"
-            value={work.kind}
-            onChange={(e) => set({ kind: e.target.value as VersionWork['kind'] })}
-          >
-            <option value="pack">直接做卡片（内容包）</option>
-            <option value="webhook">由我的服务器生成（接口）</option>
-          </select>
+          <div className="dev-head-tools">
+            {/* The card editor puts its 可视化/JSON switch here, one row instead of two. */}
+            <span ref={setModeSlot} className="dev-mode-slot" />
+            <select
+              className="dev-kind"
+              aria-label="内容来源"
+              value={work.kind}
+              onChange={(e) => set({ kind: e.target.value as VersionWork['kind'] })}
+            >
+              <option value="pack">直接做卡片（内容包）</option>
+              <option value="webhook">由我的服务器生成（接口）</option>
+            </select>
+          </div>
         </div>
         {work.kind === 'pack' ? (
           <CardStudio
             drafts={work.cards}
             onDraftsChange={(cards) => set({ cards })}
             mode={work.cardMode}
-            onModeChange={(cardMode) => set({ cardMode })}
+            onModeSwitch={set}
             rawJson={work.rawCardsJson}
             onRawJsonChange={(rawCardsJson) => set({ rawCardsJson })}
+            modeSlot={modeSlot}
           />
         ) : (
           <>

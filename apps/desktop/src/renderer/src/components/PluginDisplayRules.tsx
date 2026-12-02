@@ -2,6 +2,7 @@ import { PluginNumberField } from './LocalPluginFields.js'
 import { pluginInkPlan } from '../lib/localPlugins.js'
 import type { LocalPluginModel } from './useLocalPlugins.js'
 import type { ProductNavigation } from './ProductFrame.js'
+import './ambient-panel.css'
 
 export function PluginDisplayRules({
   model,

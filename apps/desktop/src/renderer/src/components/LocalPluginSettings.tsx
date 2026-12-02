@@ -6,6 +6,7 @@ import { YuanbaoSettings } from './YuanbaoSettings.js'
 import { NumberRule } from './NumberRule.js'
 import { PetThumb } from './PetThumb.js'
 import { SAVE_DELAY_MS, type LocalPluginModel } from './useLocalPlugins.js'
+import './ambient-panel.css'
 
 export function LocalPluginSettings({ model }: { model: LocalPluginModel }): JSX.Element {
   const {

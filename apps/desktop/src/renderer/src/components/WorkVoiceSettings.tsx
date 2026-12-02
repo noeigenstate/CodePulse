@@ -46,11 +46,33 @@ export function WorkVoiceSettingsPanel({
     }
     read()
     const stop = window.codepulse.onWorkVoice(accept)
-    const timer = ink ? setInterval(read, WORK_VOICE_HEARTBEAT_MS) : undefined
+    let timer: ReturnType<typeof setInterval> | undefined
+    const startHeartbeat = () => {
+      if (ink && !timer && !document.hidden) timer = setInterval(read, WORK_VOICE_HEARTBEAT_MS)
+    }
+    const stopHeartbeat = () => {
+      if (timer) {
+        clearInterval(timer)
+        timer = undefined
+      }
+    }
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopHeartbeat()
+      } else {
+        read()
+        startHeartbeat()
+      }
+    }
+    if (ink) {
+      document.addEventListener('visibilitychange', onVisibility)
+      startHeartbeat()
+    }
     return () => {
       alive = false
       stop()
-      clearInterval(timer)
+      if (ink) document.removeEventListener('visibilitychange', onVisibility)
+      stopHeartbeat()
     }
   }, [active, ink])
   const state = all?.[target]

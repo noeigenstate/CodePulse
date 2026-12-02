@@ -443,6 +443,8 @@ export {
   createCodexAccountScope,
   normalizeCodexRateLimitsResponse,
   resolveCodexAppServerCommand,
+  resolveWindowsCodexExecutable,
+  resolveWindowsCodexLaunch,
   type CodexAppServerChild,
   type CodexAppServerCommand,
   type CodexAppServerQuotaServiceOptions,
@@ -451,6 +453,8 @@ export {
   type CodexAppServerSpawn,
   type CodexAppServerSpawnOptions,
   type CodexAppServerWritable,
+  type WindowsCodexExecutableOptions,
+  type WindowsCodexLaunch,
 } from './codex-app-server.js'
 export {
   QuotaRefreshWatcher,
@@ -461,9 +465,18 @@ export {
   type CodexRolloutSnapshot,
 } from './quota-watcher.js'
 export {
+  ACTIVE_STEADY_INTERVAL_MS,
+  CLI_ALIVE_CACHE_MS,
+  CLI_CLASSIFICATION_CACHE_MS,
+  CLI_INSTALL_CACHE_MS,
+  IDLE_STEADY_INTERVAL_MS,
+  invalidateCliAliveNegativeCache,
   isCliProcessAlive,
+  isCliToolInstalled,
   SessionSyncService,
+  shouldTriggerWatchSync,
   type CliProcessAliveOptions,
+  type CliToolInstalledOptions,
   type SessionSyncOptions,
   type SessionSyncSource,
 } from './session-sync.js'

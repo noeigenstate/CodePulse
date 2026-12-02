@@ -247,7 +247,7 @@ function ProductRail({
 }): JSX.Element {
   const lang: Locale = zh ? 'zh' : 'en'
   const ink = useInkStatus()
-  const now = useNow(15000)
+  const now = useNow(15000, Boolean(ink?.temporary || ink?.next))
   const inkText = ink && inkNavText(ink, now, lang)
   const languageTitle = zh ? 'Switch to English / 切换为英文' : '切换为中文 / Switch to Chinese'
   return (

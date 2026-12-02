@@ -48,12 +48,32 @@ export function useScreenTarget(active = true) {
       window.codepulse.onAssistant(schedule),
       window.codepulse.onDeviceDisplay(schedule),
     ]
+    let heartbeat: ReturnType<typeof setInterval> | undefined
+    const startHeartbeat = () => {
+      if (!heartbeat && !document.hidden) heartbeat = setInterval(schedule, 30000)
+    }
+    const stopHeartbeat = () => {
+      if (heartbeat) {
+        clearInterval(heartbeat)
+        heartbeat = undefined
+      }
+    }
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopHeartbeat()
+      } else {
+        schedule()
+        startHeartbeat()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibility)
     void read()
-    const heartbeat = setInterval(schedule, 30000)
+    startHeartbeat()
     return () => {
       alive = false
       stops.forEach((stop) => stop())
-      clearInterval(heartbeat)
+      document.removeEventListener('visibilitychange', onVisibility)
+      stopHeartbeat()
       clearTimeout(timer)
     }
   }, [active])

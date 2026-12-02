@@ -3,6 +3,7 @@ import { CATEGORIES, SAMPLES, isYuanbao, localPluginItemLabel } from '../lib/loc
 import { PluginInkPreview } from './PluginInkPreview.js'
 import { LocalPluginSettings } from './LocalPluginSettings.js'
 import type { LocalPluginModel } from './useLocalPlugins.js'
+import './ambient-panel.css'
 
 /** Tail of the calendar info line: the break going on, or how far away the next one is. */
 function nextHolidayText(next: CalendarNextHoliday | undefined): string {

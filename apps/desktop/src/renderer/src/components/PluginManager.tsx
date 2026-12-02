@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
 import { productDestination } from '@codepulse/shared'
 import { PluginDetails } from './PluginDetails.js'
 import { PluginList, PluginLogo, PluginSwitch, type PluginRow } from './PluginList.js'
@@ -10,12 +10,17 @@ import { LocalPluginDetail } from './LocalPluginDetail.js'
 import { PluginDisplayRules } from './PluginDisplayRules.js'
 import { CloudPluginPreview } from './CloudPluginPreview.js'
 import { PluginStatus } from './PluginStatus.js'
-import { AssistantPanel } from './AssistantPanel.js'
 import { PageHeader } from './PageHeader.js'
-import { PluginStore } from './PluginStore.js'
 import { PluginSearch } from './PluginSearch.js'
 import type { ProductNavigation } from './ProductFrame.js'
 import type { Locale } from '../lib/i18n.js'
+
+const LazyAssistantPanel = lazy(() =>
+  import('./AssistantPanel.js').then((m) => ({ default: m.AssistantPanel })),
+)
+const LazyPluginStore = lazy(() =>
+  import('./PluginStore.js').then((m) => ({ default: m.PluginStore })),
+)
 
 export function PluginManager({
   active,
@@ -32,9 +37,35 @@ export function PluginManager({
   const [rulesOpen, setRulesOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [todoCount, setTodoCount] = useState<number>()
+  const [todoVisited, setTodoVisited] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const { cloud, logos, error: cloudError, loading, refresh } = useCloudPlugins(active)
+  useEffect(() => {
+    if (selected === 'local:todo') setTodoVisited(true)
+  }, [selected])
+  useEffect(() => {
+    if (!active || todoVisited) return
+    let alive = true,
+      received = false
+    const accept = (snapshot: import('@codepulse/shared').AssistantSnapshot) => {
+      if (alive) setTodoCount(snapshot.tasks.filter((task) => task.status === 'pending').length)
+    }
+    const stop = window.codepulse.onAssistant((snapshot) => {
+      received = true
+      accept(snapshot)
+    })
+    void window.codepulse
+      .getAssistant()
+      .then((snapshot) => {
+        if (!received) accept(snapshot)
+      })
+      .catch(() => {})
+    return () => {
+      alive = false
+      stop()
+    }
+  }, [active, todoVisited])
   const local = useLocalPlugins({
     active:
       active &&
@@ -250,7 +281,9 @@ export function PluginManager({
           aria-labelledby="plugins-market-tab"
           className="product-page"
         >
-          <PluginStore route={route} />
+          <Suspense fallback={null}>
+            <LazyPluginStore route={route} />
+          </Suspense>
         </div>
       )}
       <PluginDetails
@@ -362,13 +395,17 @@ export function PluginManager({
             active={active && tab === 'installed'}
           />
         )}
-        <div hidden={selected !== 'local:todo' || rulesOpen}>
-          <AssistantPanel
-            active={active && tab === 'installed' && selected === 'local:todo'}
-            locale={locale}
-            onTaskCountChange={setTodoCount}
-          />
-        </div>
+        {todoVisited && (
+          <div hidden={selected !== 'local:todo' || rulesOpen}>
+            <Suspense fallback={null}>
+              <LazyAssistantPanel
+                active={active && tab === 'installed' && selected === 'local:todo'}
+                locale={locale}
+                onTaskCountChange={setTodoCount}
+              />
+            </Suspense>
+          </div>
+        )}
       </PluginDetails>
     </section>
   )

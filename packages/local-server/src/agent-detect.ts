@@ -31,14 +31,14 @@ export interface AgentDetectOptions {
  * @returns Promise resolving to detection records for every supported CLI.
 */
 export async function detectAgents(options: AgentDetectOptions = {}): Promise<Agent[]> {
-  return [
-    await detectClaudeAgent(options),
-    await detectCodexAgent(options),
-    await detectGrokAgent(options),
-    await detectKimiAgent(options),
-    await detectOpencodeAgent(options),
-    await detectAntigravityAgent(options),
-  ]
+  return Promise.all([
+    detectClaudeAgent(options),
+    detectCodexAgent(options),
+    detectGrokAgent(options),
+    detectKimiAgent(options),
+    detectOpencodeAgent(options),
+    detectAntigravityAgent(options),
+  ])
 }
 
 /**

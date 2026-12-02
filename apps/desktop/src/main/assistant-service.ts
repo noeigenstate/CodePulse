@@ -49,6 +49,7 @@ export class AssistantService {
   private inkUntil = 0
   private dueMilestone = ''
   private error: string | null = null
+  private announcementsPrunedAtStart = false
   private announcements: {
     id: string
     taskId: string
@@ -340,8 +341,13 @@ export class AssistantService {
         changed = true
       }
     }
+    const beforeCount = this.announcements.length
     this.announcements = this.announcements.filter((a) => a.expiresAt > now).slice(-1000)
-    this.deps.store.pruneAnnouncements(now)
+    const expiredAny = this.announcements.length !== beforeCount
+    if (!this.announcementsPrunedAtStart || expiredAny) {
+      this.announcementsPrunedAtStart = true
+      this.deps.store.pruneAnnouncements(now)
+    }
     if (changed) this.emit()
   }
   claimAnnouncement(device: string): { id: string; text: string } | null {

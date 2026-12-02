@@ -1,8 +1,5 @@
 import { ProductFrame, useProductNavigation } from './components/ProductFrame.js'
-import { ProductControl } from './components/ProductControl.js'
-import { ScreenWorkbench } from './components/ScreenWorkbench.js'
-import { PluginManager } from './components/PluginManager.js'
-import { PluginStore } from './components/PluginStore.js'
+import { ProductControlShell } from './components/ProductControlShell.js'
 /**
  * Dashboard 根组件。布局包含头部、agent 卡片网格与通知栏，
  * 并驱动高频时钟，使耗时与相对时间保持实时。
@@ -11,7 +8,9 @@ import { PluginStore } from './components/PluginStore.js'
 
  */
 import {
+  lazy,
   memo,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -36,8 +35,28 @@ import {
 } from '@codepulse/shared'
 import { useStore } from './store.js'
 import { AgentLogo, CodexLogo } from './components/AgentLogo.js'
-import { SettingsDialog } from './components/SettingsDialog.js'
-import { UsageDashboard } from './components/UsageDashboard.js'
+
+const LazyHudWorkspace = lazy(() =>
+  import('./components/HudWorkspace.js').then((m) => ({ default: m.HudWorkspace })),
+)
+const LazyInkControlWorkspace = lazy(() =>
+  import('./components/InkControlWorkspace.js').then((m) => ({ default: m.InkControlWorkspace })),
+)
+const LazyScreenWorkbench = lazy(() =>
+  import('./components/ScreenWorkbench.js').then((m) => ({ default: m.ScreenWorkbench })),
+)
+const LazyUsageDashboard = lazy(() =>
+  import('./components/UsageDashboard.js').then((m) => ({ default: m.UsageDashboard })),
+)
+const LazyPluginManager = lazy(() =>
+  import('./components/PluginManager.js').then((m) => ({ default: m.PluginManager })),
+)
+const LazyPluginStore = lazy(() =>
+  import('./components/PluginStore.js').then((m) => ({ default: m.PluginStore })),
+)
+const LazySettingsDialog = lazy(() =>
+  import('./components/SettingsDialog.js').then((m) => ({ default: m.SettingsDialog })),
+)
 import {
   countVisibleRunningTasks,
   displayAfterMasterOff,
@@ -208,6 +227,31 @@ export function App(): JSX.Element {
 
   useEffect(() => init(), [init])
   useEffect(() => installPointerEffects(), [])
+  useEffect(() => {
+    const root = document.documentElement
+    const syncVisibility = (): void => {
+      if (document.hidden) root.dataset['windowHidden'] = ''
+      else delete root.dataset['windowHidden']
+    }
+    const setInactive = (inactive: boolean): void => {
+      if (inactive) root.dataset['windowInactive'] = ''
+      else delete root.dataset['windowInactive']
+    }
+    const onBlur = (): void => setInactive(true)
+    const onFocus = (): void => setInactive(false)
+    syncVisibility()
+    setInactive(!document.hasFocus())
+    document.addEventListener('visibilitychange', syncVisibility)
+    window.addEventListener('blur', onBlur)
+    window.addEventListener('focus', onFocus)
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility)
+      window.removeEventListener('blur', onBlur)
+      window.removeEventListener('focus', onFocus)
+      delete root.dataset['windowHidden']
+      delete root.dataset['windowInactive']
+    }
+  }, [])
 
   const changeLocale = useCallback((next: Locale): void => {
     setLocale(next)
@@ -301,8 +345,10 @@ export function App(): JSX.Element {
     [updateDashboardSettings],
   )
 
+  const liveConsoleActive = isSurfaceView(destination.page) && product.target === 'desktop'
   const liveConsole = (
     <LiveConsole
+      active={liveConsoleActive}
       panels={panels}
       allToolsHidden={allToolsHidden}
       locale={locale}
@@ -318,7 +364,9 @@ export function App(): JSX.Element {
     return (
       <div className="app-shell native-workstation h-full text-ink">
         <div className="product-scroll h-full">
-          <ScreenWorkbench copy={copy.settings.deviceProvisioning} standalone />
+          <Suspense fallback={null}>
+            <LazyScreenWorkbench copy={copy.settings.deviceProvisioning} standalone />
+          </Suspense>
         </div>
       </div>
     )
@@ -336,7 +384,7 @@ export function App(): JSX.Element {
         onToggleRail={rail.toggle}
       >
         <section className="product-page" hidden={!isSurfaceView(destination.page)}>
-          <ProductControl
+          <ProductControlShell
             product={product}
             locale={locale}
             deviceCopy={copy.settings.deviceProvisioning}
@@ -344,47 +392,57 @@ export function App(): JSX.Element {
             snapshot={snapshot}
             desktopPreview={liveConsole}
             cliVisibility={dashboardSettings.visibleTools}
+            HudView={LazyHudWorkspace}
+            InkView={LazyInkControlWorkspace}
           />
         </section>
         {product.visited.has('usage') && (
           <section className="product-page" hidden={destination.page !== 'usage'}>
-            <UsageDashboard
-              locale={locale}
-              copy={copy.usageBoard}
-              active={destination.page === 'usage'}
-            />
+            <Suspense fallback={null}>
+              <LazyUsageDashboard
+                locale={locale}
+                copy={copy.usageBoard}
+                active={destination.page === 'usage'}
+              />
+            </Suspense>
           </section>
         )}
         {(['plugins', 'ambient', 'assistant'] as const).some((view) =>
           product.visited.has(view),
         ) && (
           <section className="product-page" hidden={destination.page !== 'plugins'}>
-            <PluginManager
-              active={destination.page === 'plugins'}
-              product={product}
-              locale={locale}
-            />
+            <Suspense fallback={null}>
+              <LazyPluginManager
+                active={destination.page === 'plugins'}
+                product={product}
+                locale={locale}
+              />
+            </Suspense>
           </section>
         )}
         {product.visited.has('developer') && (
           <section className="product-page" hidden={destination.page !== 'developer'}>
-            <PluginStore route="#/developer" />
+            <Suspense fallback={null}>
+              <LazyPluginStore route="#/developer" />
+            </Suspense>
           </section>
         )}
         {product.visited.has('settings') && (
           <section className="product-scroll" hidden={product.view !== 'settings'}>
-            <SettingsDialog
-              embedded
-              active={product.view === 'settings'}
-              copy={copy.settings}
-              locale={locale}
-              onLocaleChange={changeLocale}
-              onClose={() => void product.navigate('control')}
-              onThemeChange={setTheme}
-              onToolVisibilityChange={setToolVisibility}
-              theme={dashboardSettings.theme}
-              visibleTools={dashboardSettings.visibleTools}
-            />
+            <Suspense fallback={null}>
+              <LazySettingsDialog
+                embedded
+                active={product.view === 'settings'}
+                copy={copy.settings}
+                locale={locale}
+                onLocaleChange={changeLocale}
+                onClose={() => void product.navigate('control')}
+                onThemeChange={setTheme}
+                onToolVisibilityChange={setToolVisibility}
+                theme={dashboardSettings.theme}
+                visibleTools={dashboardSettings.visibleTools}
+              />
+            </Suspense>
           </section>
         )}
       </ProductFrame>
@@ -460,6 +518,7 @@ function useScheduledTheme(preference: ThemePreference): ThemeMode {
  * @returns Rendered React element.
 */
 function LiveConsole({
+  active = true,
   allToolsHidden,
   panels,
   locale,
@@ -467,6 +526,7 @@ function LiveConsole({
   onAck,
   onReorder,
 }: {
+  active?: boolean
   allToolsHidden: boolean
   panels: AgentPanel[]
   locale: Locale
@@ -506,6 +566,7 @@ function LiveConsole({
               {panels.map((panel) => (
                 <AgentPanelView
                   key={panel.agentType}
+                  active={active}
                   panel={panel}
                   locale={locale}
                   copy={copy}
@@ -914,6 +975,7 @@ function EmptyDashboard({
 const PANEL_DRAG_TYPE = 'application/x-codepulse-panel'
 
 const AgentPanelView = memo(function AgentPanelView({
+  active,
   panel,
   locale,
   copy,
@@ -925,6 +987,7 @@ const AgentPanelView = memo(function AgentPanelView({
   onDrop,
   onDragEnd,
 }: {
+  active: boolean
   panel: AgentPanel
   locale: Locale
   copy: UiCopy
@@ -993,11 +1056,14 @@ const AgentPanelView = memo(function AgentPanelView({
             <Metric label={copy.project} value={String(projectCount || panel.workspaces.length)} />
             <Metric
               label={copy.recent}
-              value={<RelativeTime timestamp={latest?.lastEventAt} locale={locale} />}
+              value={
+                <RelativeTime active={active} timestamp={latest?.lastEventAt} locale={locale} />
+              }
             />
           </div>
         </div>
         <PanelQuotaMeter
+          active={active}
           agentType={panel.agentType}
           brand={brand}
           meters={panel.quotaMeters}
@@ -1006,6 +1072,7 @@ const AgentPanelView = memo(function AgentPanelView({
         />
       </div>
       <ProjectList
+        active={active}
         agentType={panel.agentType}
         brand={brand}
         copy={copy}
@@ -1034,6 +1101,7 @@ const PROJECT_LIST_OVERSCAN_PX = 280
 
  */
 function ProjectList({
+  active,
   agentType,
   brand,
   copy,
@@ -1041,6 +1109,7 @@ function ProjectList({
   locale,
   onAck,
 }: {
+  active: boolean
   agentType: AgentType
   brand: BrandClass
   copy: UiCopy
@@ -1055,6 +1124,7 @@ function ProjectList({
   if (items.length > VIRTUALIZE_PROJECTS_AFTER) {
     return (
       <VirtualProjectList
+        active={active}
         agentType={agentType}
         brand={brand}
         copy={copy}
@@ -1070,6 +1140,7 @@ function ProjectList({
       {items.map((item) => (
         <ProjectTile
           key={item.id}
+          active={active}
           item={item}
           brand={brand}
           locale={locale}
@@ -1130,6 +1201,7 @@ function AgentProjectEmptyState({
 
  */
 function VirtualProjectList({
+  active,
   agentType,
   brand,
   copy,
@@ -1137,6 +1209,7 @@ function VirtualProjectList({
   locale,
   onAck,
 }: {
+  active: boolean
   agentType: AgentType
   brand: BrandClass
   copy: UiCopy
@@ -1220,6 +1293,7 @@ function VirtualProjectList({
               onMeasure={measureRow}
             >
               <ProjectTile
+                active={active}
                 item={item}
                 brand={brand}
                 locale={locale}
@@ -1276,12 +1350,14 @@ function MeasuredProjectRow({
 }
 
 const ProjectTile = memo(function ProjectTile({
+  active,
   item,
   brand,
   locale,
   copy,
   onAck,
 }: {
+  active: boolean
   item: AgentWorkspaceItem
   brand: BrandClass
   locale: Locale
@@ -1337,6 +1413,7 @@ const ProjectTile = memo(function ProjectTile({
             label={copy.elapsed}
             value={
               <ElapsedTime
+                active={active}
                 timing={agent.turnTiming}
                 legacyStartedAt={agent.turnStartedAt}
                 locale={locale}
@@ -1357,19 +1434,22 @@ const ProjectTile = memo(function ProjectTile({
  * @returns Rendered React element.
  */
 function PanelQuotaMeter({
+  active = true,
   agentType,
   brand,
   meters,
   locale,
   copy,
 }: {
+  active?: boolean
   agentType: AgentType
   brand: BrandClass
   meters: QuotaMeterSource[]
   locale: Locale
   copy: UiCopy
 }): JSX.Element {
-  const now = useNow()
+  // Reset labels only have minute/hour/day precision, so 30s avoids 1s idle re-renders.
+  const now = useNow(30_000, active && meters.length > 0)
   const showFiveHour = showsFiveHourQuota(agentType)
   // OpenCode's single bar is the MiMo Token Plan billing period, fed by the console login.
   const isPlanQuota = agentType === 'opencode'
@@ -1464,13 +1544,22 @@ function PanelQuotaMeter({
  * @returns Rendered React element.
  */
 function RelativeTime({
+  active = true,
   timestamp,
   locale,
 }: {
+  active?: boolean
   timestamp: number | undefined
   locale: Locale
 }): JSX.Element {
-  const now = useNow()
+  const [slow, setSlow] = useState(() => !timestamp || Date.now() - timestamp >= 60_000)
+  useEffect(() => {
+    setSlow(!timestamp || Date.now() - timestamp >= 60_000)
+  }, [timestamp])
+  const now = useNow(slow ? 30_000 : undefined, active && Boolean(timestamp))
+  useEffect(() => {
+    if (!slow && timestamp && now - timestamp >= 60_000) setSlow(true)
+  }, [slow, timestamp, now])
   return <>{timestamp ? formatRelative(timestamp, now, locale) : '—'}</>
 }
 
@@ -1487,15 +1576,20 @@ function RelativeTime({
 
  */
 function ElapsedTime({
+  active = true,
   timing,
   legacyStartedAt,
   locale,
 }: {
+  active?: boolean
   timing: AgentRuntimeState['turnTiming']
   legacyStartedAt: number | undefined
   locale: Locale
 }): JSX.Element {
-  const now = useNow()
+  const ticking =
+    active &&
+    Boolean((timing?.state === 'active' && timing.startedAt) || (!timing && legacyStartedAt))
+  const now = useNow(undefined, ticking)
   if (timing?.state === 'active' && timing.startedAt) {
     return <>{formatDuration(now - timing.startedAt, locale)}</>
   }

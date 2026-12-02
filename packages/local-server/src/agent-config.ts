@@ -123,21 +123,40 @@ export async function publishStableHookLaunchers(
   const realBin = options.hookBinDir
 
   await mkdir(stableBin, { recursive: true })
-  await writeText(
-    runtimePath,
-    `${JSON.stringify(
-      {
-        hookBinDir: realBin,
-        updatedAt: Date.now(),
-      },
-      null,
-      2,
-    )}\n`,
-  )
-
-  for (const name of HOOK_LAUNCHER_NAMES) {
-    await writeText(join(stableBin, name), buildHookLauncherScript(name))
+  const existingRuntime = await readTextIfExists(runtimePath)
+  let runtimeMatches = false
+  if (existingRuntime) {
+    try {
+      const parsed = JSON.parse(existingRuntime) as { hookBinDir?: unknown }
+      runtimeMatches = parsed.hookBinDir === realBin
+    } catch {
+      runtimeMatches = false
+    }
   }
+  if (!runtimeMatches) {
+    await writeText(
+      runtimePath,
+      `${JSON.stringify(
+        {
+          hookBinDir: realBin,
+          updatedAt: Date.now(),
+        },
+        null,
+        2,
+      )}\n`,
+    )
+  }
+
+  await Promise.all(
+    HOOK_LAUNCHER_NAMES.map(async (name) => {
+      const target = join(stableBin, name)
+      const content = buildHookLauncherScript(name)
+      const existing = await readTextIfExists(target)
+      if (existing !== content) {
+        await writeText(target, content)
+      }
+    }),
+  )
   return stableBin
 }
 

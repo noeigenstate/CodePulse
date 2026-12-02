@@ -228,6 +228,19 @@ export function App(): JSX.Element {
   }, [orderedProjects])
 
   useEffect(() => init(), [init])
+  useEffect(() => {
+    const root = document.documentElement
+    const syncVisibility = (): void => {
+      if (document.hidden) root.dataset['windowHidden'] = ''
+      else delete root.dataset['windowHidden']
+    }
+    syncVisibility()
+    document.addEventListener('visibilitychange', syncVisibility)
+    return () => {
+      document.removeEventListener('visibilitychange', syncVisibility)
+      delete root.dataset['windowHidden']
+    }
+  }, [])
 
   useEffect(() => {
     if (legacyView || !orderedTasks.changed) return
@@ -1511,7 +1524,7 @@ function PanelQuotaMeter({
   locale: Locale
   copy: UiCopy
 }): JSX.Element {
-  const now = useNow()
+  const now = useNow(30_000, meters.length > 0)
   const showFiveHour = showsFiveHourQuota(agentType)
 
   // No quota yet — keep waiting bars so pane layout stays stable.
@@ -1619,7 +1632,14 @@ function RelativeTime({
   timestamp: number | undefined
   locale: Locale
 }): JSX.Element {
-  const now = useNow()
+  const [slow, setSlow] = useState(() => !timestamp || Date.now() - timestamp >= 60_000)
+  useEffect(() => {
+    setSlow(!timestamp || Date.now() - timestamp >= 60_000)
+  }, [timestamp])
+  const now = useNow(slow ? 30_000 : undefined, Boolean(timestamp))
+  useEffect(() => {
+    if (!slow && timestamp && now - timestamp >= 60_000) setSlow(true)
+  }, [slow, timestamp, now])
   return <>{timestamp ? formatRelative(timestamp, now, locale) : '—'}</>
 }
 
@@ -1643,7 +1663,10 @@ function ElapsedTime({
   legacyStartedAt: number | undefined
   locale: Locale
 }): JSX.Element {
-  const now = useNow()
+  const ticking = Boolean(
+    (timing?.state === 'active' && timing.startedAt) || (!timing && legacyStartedAt),
+  )
+  const now = useNow(undefined, ticking)
   if (timing?.state === 'active' && timing.startedAt) {
     return <>{formatDuration(now - timing.startedAt, locale)}</>
   }

@@ -2139,16 +2139,16 @@ app.whenReady().then(async () => {
         `Array.from(window.__smokeHeartbeats.values()).filter(delay=>delay===${INK_STATUS_HEARTBEAT_MS}).length`,
       )
     const workbenchReaders = await heartbeatCount()
-    assert.equal(workbenchReaders, 2, 'exactly the sidebar and ProductControl read ink status')
+    assert.equal(workbenchReaders, 1, 'sidebar and workbench share a single ink status heartbeat')
     await click(main, '[data-view=settings]')
     const settingsReaders = await heartbeatCount()
-    assert.equal(settingsReaders, 1, 'only the sidebar reads ink status on the settings page')
+    assert.equal(settingsReaders, 1, 'navigating to settings keeps the single shared ink heartbeat')
     await click(main, '[data-view=window]')
     const resumedReaders = await heartbeatCount()
     assert.equal(
       resumedReaders,
-      2,
-      'returning to the workbench restores exactly its reader and the sidebar reader',
+      1,
+      'returning to the workbench never spawns a duplicate ink status heartbeat',
     )
     writeFileSync(
       join(output, 'ink-status-readers.json'),

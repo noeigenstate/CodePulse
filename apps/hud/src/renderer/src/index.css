@@ -1412,3 +1412,9 @@ body[data-surface='settings'] {
     transition: none !important;
   }
 }
+
+:root[data-window-hidden] *,
+:root[data-window-hidden] *::before,
+:root[data-window-hidden] *::after {
+  animation-play-state: paused !important;
+}

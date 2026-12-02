@@ -2889,8 +2889,14 @@ test('SessionSyncService keeps same-window Codex quota stable as live rollouts r
       'cached replays of one lower rollout row must not count as five physical observations',
     )
 
-    for (const usedPercent of [3, 4, 5, 6]) {
+    // Each rewrite keeps the same byte size, so the rollout cache can only see it
+    // through a new mtime. Back-to-back writes can share one filesystem timestamp
+    // tick (~15.6 ms on Windows), which would replay the previous row and lose a
+    // physical observation. Stamp every rewrite with its own future mtime instead.
+    for (const [index, usedPercent] of [3, 4, 5, 6].entries()) {
       await writeQuotaRollout(lowPath, lowId, 'E:/work/quota-low', usedPercent, nextReset)
+      const rewrittenAt = new Date(changedAt.getTime() + (index + 1) * 1_000)
+      await utimes(lowPath, rewrittenAt, rewrittenAt)
       await sync.syncNow(['codex'])
     }
     low = hub.snapshot().agents.find((agent) => agent.workspacePath === 'E:/work/quota-low')

@@ -3740,6 +3740,52 @@ test('isCliToolInstalled and SessionSyncService skip liveness queries for uninst
   }
 })
 
+test('manual rescans recheck an uninstalled CLI without full Hub snapshots', async (t) => {
+  // CI runners have no Kimi CLI: every manual rescan drops the cached negative
+  // install result, and the recheck must not rebuild a full Hub snapshot.
+  const home = await mkdtempJoin('codepulse-uninstalled-recheck-')
+  const hub = new StatusHub({ sessionThrottleMs: 0 })
+  let kimiAliveCalls = 0
+  const sync = new SessionSyncService({
+    hub,
+    userHome: home,
+    codexHome: join(home, 'no-codex'),
+    kimiHome: join(home, 'no-kimi'),
+    grokHome: join(home, 'no-grok'),
+    claudeHome: join(home, 'no-claude'),
+    disableWatch: true,
+    isCliInstalled: () => false,
+    kimiProcessAlive: () => {
+      kimiAliveCalls += 1
+      return false
+    },
+  })
+
+  try {
+    await sync.syncNow(['kimi'])
+    const snapshotCalls = t.mock.method(hub, 'snapshot')
+    await sync.syncNow(['kimi'])
+    assert.equal(snapshotCalls.mock.callCount(), 0, 'negative install recheck must not snapshot')
+    assert.equal(kimiAliveCalls, 0)
+
+    hub.ingest({
+      id: 'kimi-hook-start',
+      source: 'kimi',
+      eventType: 'session_start',
+      externalSessionId: 'kimi-recheck',
+      cwd: 'E:/work/kimi-recheck',
+      timestamp: Date.now(),
+    })
+    snapshotCalls.mock.resetCalls()
+    await sync.syncNow(['kimi'])
+    assert.equal(snapshotCalls.mock.callCount(), 0, 'hub-observed CLI must not need a snapshot')
+    assert.equal(kimiAliveCalls, 1, 'a Kimi row in Hub must count as installed')
+  } finally {
+    sync.stop()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('SessionSyncService ignores OpenCode SQLite sidecars and logs to prevent watch self-loops', async (t) => {
   assert.equal(shouldTriggerWatchSync('opencode', 'opencode.db'), true)
   assert.equal(shouldTriggerWatchSync('opencode', 'OPENCODE.DB'), true)

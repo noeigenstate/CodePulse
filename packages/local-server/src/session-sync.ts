@@ -337,6 +337,14 @@ export class SessionSyncService {
   private readonly onHubEvent = (event: AgentEvent): void => {
     this.handleHubEvent(event)
   }
+  /**
+   * CLI families with a Hub runtime row, seeded from one snapshot and then kept
+   * current from Hub events so install rechecks never rebuild a full snapshot.
+   */
+  private hubCliKinds?: Set<'codex' | 'kimi'>
+  private readonly onHubCliKindEvent = (event: AgentEvent): void => {
+    if (event.source === 'codex' || event.source === 'kimi') this.hubCliKinds?.add(event.source)
+  }
   private watchers: Array<Pick<FSWatcher, 'on' | 'close'>> = []
   /** Sources touched by fs.watch since the last debounced, source-scoped watch scan. */
   private dirtySources = new Set<SessionSyncSource>()
@@ -536,6 +544,8 @@ export class SessionSyncService {
     this.stopped = true
     this.hub.off('status', this.onHubStatus)
     this.hub.off('event', this.onHubEvent)
+    this.hub.off('event', this.onHubCliKindEvent)
+    this.hubCliKinds = undefined
     for (const t of this.timers) clearTimeout(t)
     this.timers = []
     if (this.steady) clearTimeout(this.steady)
@@ -674,7 +684,7 @@ export class SessionSyncService {
     const cached = this.installedCache.get(kind)
     if (cached && now - cached.at < CLI_INSTALL_CACHE_MS) return cached.value
 
-    if (this.hub.snapshot().agents.some((agent) => agent.agentType === kind)) {
+    if (this.hubHasCliKind(kind)) {
       this.installedCache.set(kind, { value: true, at: now })
       return true
     }
@@ -687,6 +697,24 @@ export class SessionSyncService {
         })
     this.installedCache.set(kind, { value: installed, at: now })
     return installed
+  }
+
+  /**
+   * Reports whether Hub has ever held a runtime row for this CLI family since
+   * tracking began. The first call reads one snapshot; later calls (including
+   * rechecks after negative-cache invalidation) use event-maintained state.
+   */
+  private hubHasCliKind(kind: 'codex' | 'kimi'): boolean {
+    if (!this.hubCliKinds) {
+      const kinds = new Set<'codex' | 'kimi'>()
+      for (const agent of this.hub.snapshot().agents) {
+        if (agent.agentType === 'codex' || agent.agentType === 'kimi') kinds.add(agent.agentType)
+      }
+      if (this.stopped) return kinds.has(kind)
+      this.hubCliKinds = kinds
+      this.hub.on('event', this.onHubCliKindEvent)
+    }
+    return this.hubCliKinds.has(kind)
   }
 
   /**

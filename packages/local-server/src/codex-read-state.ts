@@ -1,4 +1,4 @@
-import { open } from 'node:fs/promises'
+import { open, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { StatusHub } from '@codepulse/core'
@@ -56,17 +56,64 @@ function record(value: unknown): Record<string, unknown> | undefined {
     : undefined
 }
 
-async function readNativeState(path: string): Promise<unknown> {
-  const file = await open(path, 'r')
-  try {
-    const info = await file.stat()
-    if (!info.isFile() || info.size > MAX_STATE_BYTES) return
-    const bytes = Buffer.alloc(info.size)
-    const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
-    if (bytesRead !== bytes.length) return
-    return JSON.parse(bytes.toString('utf8'))
-  } finally {
-    await file.close()
+/**
+ * Reads `.codex-global-state.json` only when its stat signature changes, avoiding
+ * allocating and JSON-parsing a multi-MB file every second while idle.
+ */
+function createNativeStateReader(path: string): () => Promise<unknown> {
+  let cached:
+    | { mtimeMs: number; ctimeMs: number; size: number; ino: number; value: unknown }
+    | undefined
+  return async () => {
+    let info
+    try {
+      info = await stat(path)
+    } catch (error) {
+      cached = undefined
+      throw error
+    }
+    if (!info.isFile() || info.size > MAX_STATE_BYTES) {
+      cached = undefined
+      return
+    }
+    if (
+      cached &&
+      cached.mtimeMs === info.mtimeMs &&
+      cached.ctimeMs === info.ctimeMs &&
+      cached.size === info.size &&
+      cached.ino === info.ino &&
+      Date.now() - info.mtimeMs > 50
+    ) {
+      return cached.value
+    }
+    const file = await open(path, 'r')
+    try {
+      const openedInfo = await file.stat()
+      if (!openedInfo.isFile() || openedInfo.size > MAX_STATE_BYTES) {
+        cached = undefined
+        return
+      }
+      const bytes = Buffer.alloc(openedInfo.size)
+      const { bytesRead } = await file.read(bytes, 0, bytes.length, 0)
+      if (bytesRead !== bytes.length) {
+        cached = undefined
+        return
+      }
+      const value: unknown = JSON.parse(bytes.toString('utf8'))
+      cached = {
+        mtimeMs: openedInfo.mtimeMs,
+        ctimeMs: openedInfo.ctimeMs,
+        size: openedInfo.size,
+        ino: openedInfo.ino,
+        value,
+      }
+      return value
+    } catch (error) {
+      cached = undefined
+      throw error
+    } finally {
+      await file.close()
+    }
   }
 }
 
@@ -123,7 +170,7 @@ export class CodexReadStateSync {
       options.codexHome ?? process.env.CODEX_HOME ?? join(homedir(), '.codex'),
       '.codex-global-state.json',
     )
-    this.read = options.readState ?? (() => readNativeState(path))
+    this.read = options.readState ?? createNativeStateReader(path)
     this.now = options.now ?? Date.now
     // Injected state readers/tests never attach to the user's native client.
     this.events =

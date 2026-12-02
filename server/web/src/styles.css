@@ -108,9 +108,20 @@ button {
 
 /* ── Store page (served by server/, embedded in the desktop's main area) ── */
 .store {
-  container-type: inline-size;
+  container: store / inline-size;
   max-width: 1120px;
   padding: 24px;
+}
+/* A plugin's workspace uses the whole width: the card preview is the thing being worked on.
+   Its top is kept short, so the preview and its button are in the first screen. The side
+   padding stays, as the container breakpoints below count on it. */
+.store:has(.dev-steps) {
+  max-width: none;
+  padding-top: 12px;
+  padding-bottom: 16px;
+}
+.stack:has(> .dev-steps) {
+  gap: 8px;
 }
 .page-header {
   display: flex;
@@ -1172,23 +1183,51 @@ details.field:not([open]) summary::after {
   justify-content: space-between;
   gap: 8px;
 }
+/* Card content: a narrow card list, the large preview as the main subject, a compact form. */
 .studio-cards {
   display: grid;
-  grid-template-columns: 200px minmax(0, 1fr);
-  gap: 16px;
-  align-items: start;
+  grid-template-columns: 144px minmax(0, 1fr);
+  gap: 14px;
+  align-items: stretch;
+  min-width: 0;
 }
 .studio-deck {
-  display: grid;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  padding-right: 12px;
+  border-right: 1px solid var(--line-soft);
+}
+/* A long list scrolls, so adding and arranging cards stays in reach below it. */
+.studio-deck-list {
+  display: flex;
+  flex-direction: column;
   gap: 4px;
+  min-width: 0;
+  max-height: 420px;
+  margin: -3px;
+  padding: 3px;
+  overflow-y: auto;
+}
+.studio-deck-tools {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.studio-deck-count {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
 }
 .studio-card-row {
   display: flex;
+  flex: none;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   width: 100%;
-  height: var(--h-button);
-  padding: 0 10px;
+  height: 34px;
+  padding: 0 8px;
   border: 1px solid transparent;
   border-radius: var(--r-control);
   background: none;
@@ -1222,25 +1261,48 @@ details.field:not([open]) summary::after {
 }
 .studio-add {
   width: 100%;
-  margin-top: 4px;
 }
 .studio-card {
   display: grid;
-  gap: 12px;
+  align-content: start;
+  gap: 10px;
   min-width: 0;
   container-type: inline-size;
 }
-.studio-card-bar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
+/* The selected card's 上移/下移/复制/删除, two by two under the list. */
 .studio-deck-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.studio-deck-actions .btn.compact {
+  min-width: 0;
+  padding: 0 6px;
+}
+/* Asked before going back to the form drops a canvas, poster or image the JSON edit replaced. */
+.studio-loss {
+  display: grid;
+  gap: 8px;
+  padding: 12px;
+  border: 1px solid var(--warn);
+  border-radius: var(--r-control);
+  background: var(--surface-muted);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-sm);
+}
+.studio-loss strong {
+  font-weight: var(--fw-strong);
+}
+.studio-loss ul {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding-left: 18px;
+}
+.studio-loss-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
+  gap: 8px;
 }
 .studio-templates {
   display: flex;
@@ -1248,30 +1310,165 @@ details.field:not([open]) summary::after {
   align-items: center;
   gap: 8px;
 }
-.studio-grid {
+.studio-workspace {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 416px;
-  gap: 20px;
+  grid-template-columns: minmax(0, 1fr) 256px;
+  gap: 14px;
   align-items: start;
-}
-.studio-editor {
-  display: grid;
-  gap: 12px;
+  min-width: 0;
 }
 .studio-preview {
-  position: sticky;
-  top: 16px;
-  padding: 14px;
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
   border: 1px solid var(--line-soft);
   border-radius: var(--r-card);
   background: var(--surface-muted);
 }
-.studio-preview-head {
+.studio-preview-head,
+.studio-preview-title,
+.studio-preview-foot,
+.studio-summary {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: 8px;
-  margin-bottom: 10px;
+  min-width: 0;
+}
+/* Title on the left; the state and「编辑画布」on the right, in the first screen whatever the zoom. */
+.studio-preview-head {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  row-gap: 6px;
+}
+.studio-preview-state {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-left: auto;
+}
+.studio-preview-head strong {
+  font-size: var(--fs-sm);
+  font-weight: var(--fw-strong);
+}
+.studio-preview-foot {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 12px;
+}
+.studio-summary {
+  flex-wrap: wrap;
+  gap: 2px 6px;
+}
+.studio-summary-dot {
+  color: var(--line);
+}
+/* The preview is laid out at the panel's 400×300 and zoomed to the column (set from script). */
+.studio-screen {
+  display: flex;
+  justify-content: center;
+  min-width: 0;
+  border-radius: var(--r-control);
+}
+.studio-screen .epd {
+  width: 400px;
+  height: 300px;
+  zoom: var(--epd-zoom, 1);
+  transition:
+    border-color var(--motion),
+    box-shadow var(--motion);
+}
+.studio-screen.is-clickable {
+  cursor: pointer;
+}
+.studio-screen.is-clickable:hover .epd {
+  border-color: var(--ink-muted);
+  box-shadow: var(--shadow-hover);
+}
+.btn svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.studio-form-col {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-card);
+  background: var(--surface);
+}
+.studio-form-col .mini-field {
+  gap: 3px;
+  font-size: var(--fs-xs);
+}
+.studio-form-col .mini-field :is(input:not([type='range']):not([type='checkbox']), select) {
+  height: 30px;
+  padding: 0 8px;
+  font-size: var(--fs-sm);
+}
+.studio-form-col .mini-field textarea {
+  min-height: 76px;
+  padding: 6px 8px;
+  font-size: var(--fs-sm);
+  line-height: 1.45;
+}
+/* Only the style/ID pair sits side by side; nested pairs stack in the narrow column. */
+.studio-form-col > .studio-two {
+  gap: 8px;
+}
+.studio-form-col .studio-subpanel .studio-two,
+.studio-form-col .studio-three {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.studio-form-col .studio-subpanel {
+  gap: 8px;
+  padding: 0;
+  border: 0;
+  background: none;
+}
+.studio-form-col .item-row {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 6px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.studio-form-col .item-row > input:first-child {
+  grid-column: 1 / -1;
+}
+.studio-form-col .studio-checks {
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding-bottom: 0;
+}
+.studio-form-sep {
+  height: 1px;
+  margin: 2px 0;
+  background: var(--line-soft);
+}
+.studio-canvas-note {
+  display: grid;
+  gap: 6px;
+  padding: 10px;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-control);
+  background: var(--surface-muted);
+}
+.studio-canvas-note strong {
+  font-size: var(--fs-xs);
+  font-weight: var(--fw-strong);
+}
+.studio-canvas-note p {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--ink-muted);
 }
 .studio-subpanel {
   display: grid;
@@ -1356,6 +1553,26 @@ details.field:not([open]) summary::after {
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
+  min-width: 0;
+}
+/* In the narrow form column the long button label wraps instead of widening the column. */
+.studio-upload-bar .btn {
+  max-width: 100%;
+  height: auto;
+  min-height: var(--h-compact);
+  padding-block: 5px;
+  white-space: normal;
+  text-align: center;
+}
+/* Spans the form column under the style/ID pair rather than wrapping in the style box's half. */
+.studio-kind-hint {
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.studio-form-col > .studio-two > .studio-kind-hint {
+  grid-column: 1 / -1;
+  order: 1;
+  margin-top: -4px;
 }
 .studio-json {
   min-height: 240px !important;
@@ -1403,15 +1620,6 @@ details.field:not([open]) summary::after {
   display: grid;
   gap: 8px;
 }
-/* The editor's own column is the container here, so this is its width, not the page's. */
-@container (max-width: 700px) {
-  .studio-grid {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .studio-preview {
-    position: static;
-  }
-}
 @container (max-width: 900px) {
   .studio-meta-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -1431,31 +1639,80 @@ details.field:not([open]) summary::after {
   }
 }
 
-/* Free canvas: the stage shows the packed bitmap itself, in the panel's three inks. */
-.studio-grid.is-canvas {
-  grid-template-columns: minmax(0, 1fr);
-}
-.studio-grid.is-canvas .studio-preview {
-  position: static;
-  max-width: 416px;
-}
-.fc {
-  display: grid;
-  gap: 8px;
-}
-.fc-bar,
-.fc-bar-actions,
-.fc-status,
-.fc-actions {
+/* Free canvas dialog. It is portalled to <body>: `.store` is a size container, which would trap a
+   fixed element inside it. The backdrop is a container too, so the layout follows the window
+   (or the desktop's iframe) the same way the page follows `.store`. */
+.fcd-backdrop {
+  container: fcd / inline-size;
+  position: fixed;
+  inset: 0;
+  z-index: 100;
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  justify-content: center;
+  background: rgb(25 27 30 / 0.48);
+}
+.fcd-modal {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  width: calc(100% - 16px);
+  height: calc(100% - 16px);
+  max-width: 1440px;
+  max-height: 920px;
+  border: 1px solid var(--line);
+  border-radius: var(--r-card);
+  background: var(--surface);
+  box-shadow: 0 20px 48px rgb(16 20 26 / 0.22);
+  overflow: hidden;
+}
+.fcd-modal:focus {
+  outline: none;
+}
+.fcd-top {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 46px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line-soft);
+}
+.fcd-top-left,
+.fcd-top-controls,
+.fcd-top-mobile {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.fcd-top-left {
   gap: 8px;
 }
-.fc-bar {
-  justify-content: space-between;
+.fcd-top-mobile {
+  display: none;
 }
-.fc-bar-actions .control {
+.fcd-title {
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+  font-weight: var(--fw-strong);
+  white-space: nowrap;
+}
+.fcd-card-tag {
+  max-width: 180px;
+  padding: 2px 8px;
+  border-radius: var(--r-pill);
+  background: var(--surface-muted);
+  color: var(--ink-muted);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.fcd-select {
+  min-width: 0;
   height: var(--h-compact);
   padding: 0 8px;
   border: 1px solid var(--line);
@@ -1463,33 +1720,84 @@ details.field:not([open]) summary::after {
   background: var(--surface);
   font-size: var(--fs-sm);
 }
-.fc-work {
-  display: grid;
-  grid-template-columns: 48px minmax(0, 1fr) 272px;
-  gap: 12px;
-  align-items: start;
+.fcd-sep {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  background: var(--line-soft);
 }
-.fc-tools {
+.fcd-top .btn.compact {
+  gap: 6px;
+  padding: 0 10px;
+}
+.fcd-top .btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+.fcd-top .btn:disabled:hover {
+  background: var(--surface);
+}
+.fcd-mobile {
+  width: var(--h-compact);
+  padding: 0 !important;
+}
+.fcd-zoom-seg button[aria-pressed='true'],
+.fcd-grid-btn[aria-pressed='true'] {
+  background: var(--surface-selected);
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+}
+.fcd-grid-btn[aria-pressed='true'] {
+  border-color: var(--ink-muted);
+}
+.fcd-zoom-select,
+.fcd-drawer-btn,
+.fcd-label-mid {
+  display: none;
+}
+.fcd-drawer-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--focus);
+}
+
+.fcd-body {
+  position: relative;
   display: grid;
+  flex: 1 1 auto;
+  grid-template-columns: 46px minmax(0, 1fr) 224px;
+  min-height: 0;
+  overflow: hidden;
+}
+.fcd-tools {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
   gap: 4px;
-  padding: 4px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-control);
+  padding: 6px 4px;
+  border-right: 1px solid var(--line-soft);
   background: var(--surface-muted);
+  overflow-y: auto;
 }
 .fc-tool {
   display: grid;
+  flex: none;
   place-items: center;
-  width: 38px;
-  height: 38px;
+  width: 34px;
+  height: 34px;
   border: 0;
   border-radius: var(--r-control);
   background: none;
   color: var(--ink-700);
-  transition: background var(--motion);
+  transition:
+    background var(--motion),
+    color var(--motion);
 }
 .fc-tool:hover {
   background: var(--surface-selected);
+  color: var(--ink);
 }
 .fc-tool[aria-pressed='true'] {
   background: var(--ink);
@@ -1504,24 +1812,41 @@ details.field:not([open]) summary::after {
   stroke-linecap: round;
   stroke-linejoin: round;
 }
-.fc-stage-col {
-  display: grid;
-  gap: 8px;
+.fcd-stage-wrap {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
-}
-.fc-stage {
-  padding: 16px;
-  border: 1px solid var(--line);
-  border-radius: var(--r-control);
+  min-height: 0;
   background: var(--canvas);
+}
+.fcd-notice {
+  display: grid;
+  flex: none;
+  gap: 2px;
+  padding: 6px 12px;
+  border-bottom: 1px solid var(--line-soft);
+  background: var(--surface);
+}
+/* Flex plus auto margins centre the sheet when it fits and let every edge scroll when zoomed in. */
+.fcd-stage {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+  padding: 12px;
+  overflow: auto;
+}
+.fcd-stage:focus-visible {
+  outline-offset: -2px;
 }
 .fc-sheet {
   position: relative;
-  width: 100%;
-  max-width: 768px;
-  margin: 0 auto;
-  aspect-ratio: 384 / 208;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 0.18);
+  flex: none;
+  margin: auto;
+  background: #f4f2ec;
+  box-shadow:
+    0 0 0 1px rgb(37 40 45 / 0.14),
+    0 8px 24px rgb(32 39 51 / 0.12);
   touch-action: none;
   cursor: crosshair;
 }
@@ -1532,6 +1857,7 @@ details.field:not([open]) summary::after {
   display: block;
   width: 100%;
   height: 100%;
+  image-rendering: crisp-edges;
   image-rendering: pixelated;
 }
 .fc-sheet.has-grid::after {
@@ -1553,13 +1879,13 @@ details.field:not([open]) summary::after {
   border: 1.5px solid var(--focus);
 }
 .fc-red-area {
-  border: 1px dashed var(--bad);
+  border: 1.5px dashed var(--bad);
 }
 .fc-selection i {
   position: absolute;
-  width: 12px;
-  height: 12px;
-  margin: -6px;
+  width: 10px;
+  height: 10px;
+  margin: -5px;
   border: 1.5px solid var(--focus);
   border-radius: 2px;
   background: var(--surface);
@@ -1584,41 +1910,130 @@ details.field:not([open]) summary::after {
   left: 100%;
   top: 100%;
 }
-.fc-status {
-  gap: 4px 12px;
+
+.fcd-side-scrim {
+  display: none;
 }
-.fc-side {
-  display: grid;
-  gap: 12px;
+.fcd-side {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  min-height: 0;
+  border-left: 1px solid var(--line-soft);
+  background: var(--surface);
+  overflow: hidden;
 }
-.fc-box {
-  display: grid;
-  gap: 10px;
-  padding: 12px;
-  border: 1px solid var(--line-soft);
-  border-radius: var(--r-control);
+.fcd-side-drawer-head {
+  display: none;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line-soft);
   background: var(--surface-muted);
 }
-.fc-box strong {
+.fcd-props {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 0;
+  padding: 8px 10px;
+  overflow-y: auto;
+}
+.fcd-section-head,
+.fcd-layers-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-height: 22px;
+}
+:is(.fcd-section-head, .fcd-layers-head) strong {
   font-size: var(--fs-sm);
   font-weight: var(--fw-strong);
+}
+.fcd-inline-acts,
+.fcd-layer-acts {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.fcd-mini-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--r-control);
+  background: none;
+  color: var(--ink-700);
+  transition:
+    background var(--motion),
+    color var(--motion);
+}
+.fcd-mini-btn:hover:not(:disabled) {
+  background: var(--surface-selected);
+  color: var(--ink);
+}
+.fcd-mini-btn.danger:hover:not(:disabled) {
+  color: var(--bad);
+}
+.fcd-mini-btn:disabled {
+  opacity: 0.3;
+  cursor: default;
+}
+.fcd-mini-btn svg {
+  width: 14px;
+  height: 14px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.fcd-props .mini-field {
+  gap: 2px;
+  font-size: var(--fs-xs);
+}
+.fcd-props .mini-field :is(input:not([type='range']):not([type='checkbox']), select) {
+  height: 28px;
+  padding: 0 7px;
+  font-size: var(--fs-xs);
+}
+.fcd-props .mini-field textarea {
+  min-height: 54px;
+  padding: 5px 7px;
+  font-size: var(--fs-xs);
+  line-height: 1.4;
+}
+.fcd-props .studio-two {
+  gap: 6px;
+}
+.fcd-props .studio-check {
+  font-size: var(--fs-xs);
 }
 .fc-four {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 6px;
+  gap: 4px;
+}
+.fc-four.is-three {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 .fc-four input {
-  padding: 0 6px !important;
+  padding: 0 4px !important;
 }
 .fc-inks {
   display: flex;
   gap: 6px;
 }
 .fc-ink {
-  width: 32px;
-  height: 32px;
+  width: 25px;
+  height: 25px;
   padding: 0;
   border: 1px solid var(--line);
   border-radius: var(--r-control);
@@ -1641,46 +2056,374 @@ details.field:not([open]) summary::after {
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
-.fc-layers {
+.fcd-guide {
   display: grid;
-  gap: 2px;
-  max-height: 224px;
-  overflow: auto;
-}
-.fc-layer {
-  display: flex;
-  align-items: center;
   gap: 8px;
-  width: 100%;
-  height: var(--h-compact);
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--r-control);
-  background: none;
-  font-size: var(--fs-sm);
-  text-align: left;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+  color: var(--ink-700);
 }
-.fc-layer:hover,
-.fc-layer[aria-pressed='true'] {
+.fcd-guide-list {
+  display: grid;
+  gap: 5px;
+  margin: 0;
+  padding: 8px;
+  list-style: none;
+  border: 1px solid var(--line-soft);
+  border-radius: var(--r-control);
+  background: var(--surface-muted);
+}
+.fcd-guide-list strong {
+  color: var(--ink);
+  font-weight: var(--fw-medium);
+}
+.fcd-layers-wrap {
+  display: flex;
+  flex: 0 0 206px;
+  flex-direction: column;
+  min-height: 138px;
+  border-top: 1px solid var(--line-soft);
+  background: var(--surface-muted);
+  overflow: hidden;
+}
+.fcd-layers-head {
+  flex: none;
+  padding: 7px 10px 5px;
+}
+.fcd-layers {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-height: 0;
+  padding: 0 5px 6px;
+  overflow-y: auto;
+}
+.fcd-layers-empty {
+  padding: 8px 6px;
+}
+.fcd-layer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 29px;
+  padding: 0 3px 0 7px;
+  border-radius: var(--r-control);
+  transition: background var(--motion);
+}
+.fcd-layer:hover,
+.fcd-layer.is-selected {
   background: var(--surface-selected);
 }
-.fc-layer .meta {
+.fcd-layer.is-selected {
+  outline: 1px solid var(--line);
+  outline-offset: -1px;
+}
+.fcd-layer-pick {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  font-size: var(--fs-xs);
+  text-align: left;
+}
+.fcd-layer-swatch {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border: 1px solid rgb(37 40 45 / 0.25);
+  border-radius: 2px;
+}
+.fcd-layer-swatch[data-ink='black'] {
+  background: #1b1b1b;
+}
+.fcd-layer-swatch[data-ink='red'] {
+  background: #c0392b;
+}
+.fcd-layer-swatch[data-ink='white'] {
+  background: #f4f2ec;
+}
+.fcd-layer-swatch[data-ink='image'] {
+  background: linear-gradient(135deg, #1b1b1b 50%, #f4f2ec 50%);
+}
+/* The ink colours are fixed, so on a dark surface the black swatch needs a lighter ring. */
+:root[data-theme='dark'] .fcd-layer-swatch {
+  border-color: var(--ink-muted);
+}
+.fcd-layer-type {
+  flex: none;
+  font-weight: var(--fw-medium);
+}
+.fcd-layer-name {
   flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink-muted);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fcd-layer-acts {
+  opacity: 0.72;
+}
+.fcd-layer:hover .fcd-layer-acts,
+.fcd-layer.is-selected .fcd-layer-acts,
+.fcd-layer:focus-within .fcd-layer-acts {
+  opacity: 1;
+}
+.fcd-layer-acts .fcd-mini-btn {
+  width: 20px;
+  height: 20px;
+}
+
+.fcd-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 36px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--line-soft);
+}
+.fcd-foot-left,
+.fcd-red-meter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+}
+.fcd-red-meter {
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+.fcd-red-track {
+  flex: none;
+  width: 72px;
+  height: 6px;
+  border-radius: var(--r-pill);
+  background: var(--line-soft);
+  overflow: hidden;
+}
+.fcd-red-fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--r-pill);
+  background: #c0392b;
+  transition: width var(--motion);
+}
+.fcd-red-meter.is-over .fcd-red-fill {
+  background: var(--bad);
+}
+.fcd-red-warn {
+  color: var(--bad);
+  font-weight: var(--fw-medium);
+}
+.fcd-shortcuts {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-@media (max-width: 900px) {
-  .fc-work {
-    grid-template-columns: minmax(0, 1fr);
+.fcd-shortcuts-short {
+  display: none;
+}
+
+/* Narrow windows (the desktop's 720×480 frame included): the side panel becomes a drawer. */
+@container fcd (max-width: 960px) {
+  .fcd-modal {
+    width: calc(100% - 12px);
+    height: calc(100% - 12px);
   }
-  .fc-tools {
+  .fcd-top {
+    gap: 6px;
+    min-height: 44px;
+    padding: 6px 10px;
+  }
+  .fcd-card-tag,
+  .fcd-sep,
+  .fcd-zoom-seg,
+  .fcd-label-wide {
+    display: none;
+  }
+  .fcd-label-mid,
+  .fcd-zoom-select {
+    display: inline;
+  }
+  .fcd-drawer-btn {
+    display: inline-flex;
+  }
+  .fcd-top .fcd-wide {
+    width: var(--h-compact);
+    padding: 0;
+  }
+  .fcd-body {
+    grid-template-columns: 44px minmax(0, 1fr);
+  }
+  .fcd-tools {
+    gap: 3px;
+    padding: 5px 4px;
+  }
+  .fcd-stage {
+    padding: 10px;
+  }
+  .fcd-side-scrim.is-open {
+    position: absolute;
+    inset: 0;
+    z-index: 18;
+    display: block;
+    background: rgb(25 27 30 / 0.24);
+  }
+  .fcd-side {
+    position: absolute;
+    top: 0;
+    right: 0;
+    bottom: 0;
+    z-index: 20;
+    width: min(268px, calc(100% - 48px));
+    box-shadow: -8px 0 24px rgb(16 20 26 / 0.16);
+    transform: translateX(100%);
+    visibility: hidden;
+    transition:
+      transform var(--motion),
+      visibility var(--motion);
+  }
+  /* Visible at once when opening, so focus can move in; hidden only after sliding out. */
+  .fcd-side.is-open {
+    transform: none;
+    visibility: visible;
+    transition:
+      transform var(--motion),
+      visibility 0s;
+  }
+  .fcd-side-drawer-head {
     display: flex;
-    flex-wrap: wrap;
   }
-  .fc-stage {
-    padding: 8px;
+  /* One part at a time, so neither is squashed at 480px tall. */
+  .fcd-side[data-tab='props'] .fcd-layers-wrap,
+  .fcd-side[data-tab='layers'] .fcd-props {
+    display: none;
+  }
+  .fcd-side[data-tab='layers'] .fcd-layers-wrap {
+    flex: 1 1 auto;
+    padding-top: 6px;
+    border-top: 0;
+    background: var(--surface);
+  }
+  .fcd-side[data-tab='layers'] .fcd-layers-head {
+    display: none;
+  }
+  .fcd-foot {
+    min-height: 34px;
+    padding: 5px 10px;
+  }
+  .fcd-shortcuts-full {
+    display: none;
+  }
+  .fcd-shortcuts-short {
+    display: inline;
+  }
+}
+
+/* Phones: two-row top bar, a horizontal tool strip and a bottom sheet for the side panel. */
+@container fcd (max-width: 640px) {
+  .fcd-modal {
+    width: 100%;
+    height: 100%;
+    max-width: none;
+    max-height: none;
+    border: 0;
+    border-radius: 0;
+  }
+  .fcd-top {
+    flex-direction: column;
+    align-items: stretch;
+    padding: 8px 10px;
+  }
+  .fcd-top-left {
+    justify-content: space-between;
+  }
+  .fcd-top-mobile {
+    display: inline-flex;
+  }
+  .fcd-top-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto auto;
+  }
+  .fcd-top-controls .fcd-wide,
+  .fcd-top-controls .fcd-done-btn,
+  .fcd-label-mid {
+    display: none;
+  }
+  .fcd-grid-btn {
+    width: var(--h-compact);
+    padding: 0 !important;
+  }
+  .fcd-body {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .fcd-tools {
+    display: grid;
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 4px;
+    padding: 4px 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-soft);
+    overflow: visible;
+  }
+  .fc-tool {
+    width: 100%;
+  }
+  .fcd-stage {
+    padding: 8px 6px;
+  }
+  .fcd-side {
+    top: auto;
+    left: 0;
+    width: 100%;
+    height: min(54%, 400px);
+    border-top: 1px solid var(--line);
+    border-left: 0;
+    border-radius: 12px 12px 0 0;
+    box-shadow: 0 -8px 24px rgb(16 20 26 / 0.16);
+    transform: translateY(100%);
+  }
+  .fcd-foot {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 4px;
+    padding: 8px 10px;
+  }
+  .fcd-foot-left {
+    justify-content: space-between;
+    gap: 4px 8px;
+  }
+  .fcd-red-meter {
+    justify-content: space-between;
+    width: 100%;
+  }
+  .fcd-red-track {
+    flex: 1;
+    width: auto;
+    max-width: 140px;
+  }
+  .fcd-shortcuts {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .fcd-side,
+  .fcd-side.is-open,
+  .fcd-red-fill,
+  .fc-tool {
+    transition: none;
   }
 }
 
@@ -1792,9 +2535,43 @@ details.field:not([open]) summary::after {
 .dev-create .field {
   margin-bottom: 0;
 }
+/* Back link, icon, name and state share one row in the workspace. */
+.dev-work-head {
+  gap: 4px 10px;
+}
+.dev-back {
+  padding-right: 10px;
+  border-right: 1px solid var(--line-soft);
+  border-radius: 0;
+}
+.dev-work-head .icon {
+  width: 32px;
+  height: 32px;
+  border-radius: var(--r-control);
+}
+/* Stays beside the back link down to 200px of room; below that, icon and name move down as one. */
+.dev-work-id {
+  display: flex;
+  flex: 1 1 0;
+  align-items: center;
+  gap: 10px;
+  min-width: min(100%, 200px);
+}
+.dev-work-name {
+  display: flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  min-width: 0;
+}
+.dev-work-name .dev-title {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .dev-work-head .dev-title {
-  font-size: 20px;
-  line-height: 28px;
+  font-size: 18px;
+  line-height: 24px;
 }
 .dev-work-meta {
   gap: 8px;
@@ -1808,14 +2585,15 @@ details.field:not([open]) summary::after {
 .dev-steps button {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 40px;
+  gap: 6px;
+  height: 34px;
   margin-bottom: -1px;
-  padding: 0 12px;
+  padding: 0 10px;
   border: 0;
   border-bottom: 2px solid transparent;
   background: none;
   color: var(--ink-muted);
+  font-size: var(--fs-sm);
   white-space: nowrap;
 }
 .dev-steps button:hover {
@@ -1842,13 +2620,55 @@ details.field:not([open]) summary::after {
 }
 .dev-step {
   display: grid;
-  gap: 16px;
+  gap: 10px;
+  padding: 12px;
 }
 .dev-step .panel-head,
 .dev-step .field {
   margin-bottom: 0;
 }
+.dev-step .panel-head {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+/* The card editor's 可视化/JSON switch and the content source share the title row's right end. */
+.dev-head-tools {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  margin-left: auto;
+}
+.dev-head-tools .dev-kind {
+  flex: 0 1 auto;
+}
+.dev-mode-slot {
+  display: contents;
+}
+/* The step's title and its one-line hint read as one line when there is room. */
+.dev-step .panel-head > div:first-child {
+  display: flex;
+  flex: 1 1 200px;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  min-width: 0;
+}
+.dev-step .panel-head h2 {
+  font-size: var(--fs-md);
+  line-height: var(--lh-md);
+}
+.dev-step .panel-head .hint {
+  margin: 0;
+  font-size: var(--fs-xs);
+  line-height: var(--lh-xs);
+}
+.dev-step .dev-kind {
+  height: var(--h-compact);
+}
 .dev-step .studio-section {
+  gap: 10px;
   padding-top: 0;
   border-top: 0;
 }
@@ -1887,17 +2707,109 @@ details.field:not([open]) summary::after {
 .dev-bar .hint {
   margin: 0;
 }
-@container (max-width: 760px) {
+/* `.store` pads 24px each side, so these match a window of about 960 and 640 wide. */
+@container store (max-width: 912px) {
   .studio-cards {
     grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
   }
+  /* One row: the cards scroll sideways, adding and arranging stay at its end. */
   .studio-deck {
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(120px, max-content);
+    flex-flow: row wrap;
+    align-items: center;
+    gap: 8px;
+    padding: 0 0 8px;
+    border-right: 0;
+    border-bottom: 1px solid var(--line-soft);
+  }
+  /* The basis leaves room for「第 N 张 / 共 M 张」beside it, so the tools keep to this row. */
+  .studio-deck-list {
+    flex: 1 1 140px;
+    flex-direction: row;
+    max-height: none;
     overflow-x: auto;
+    overflow-y: hidden;
+  }
+  .studio-deck-tools {
+    display: flex;
+    flex: none;
+    align-items: center;
+    max-width: 100%;
+  }
+  .studio-deck-count {
+    flex: none;
+  }
+  .studio-deck-actions {
+    display: flex;
+  }
+  .studio-deck-actions .btn.compact {
+    height: 30px;
+    padding: 0 8px;
+  }
+  .studio-card-row {
+    width: auto;
+    max-width: 200px;
+    height: 30px;
+    padding: 0 10px;
+  }
+  /* Sized to its「+ 添加卡片…」label, not to its longest option. */
+  .studio-add {
+    flex: none;
+    width: 132px;
+    height: 30px;
+  }
+  .studio-form-col > .studio-two > .studio-kind-hint {
+    order: 0;
+  }
+  .studio-card {
+    gap: 8px;
+  }
+  .studio-workspace {
+    grid-template-columns: minmax(0, 1fr) 224px;
+    gap: 12px;
+  }
+  .studio-preview,
+  .studio-form-col {
+    gap: 8px;
+    padding: 10px;
+  }
+  .studio-form-col > .studio-two {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .studio-form-col .mini-field textarea {
+    min-height: 62px;
+  }
+}
+/* About a 768-wide window and narrower (the desktop's 720 embed included): the preview column is
+   under ~430, and the hint would push 状态 and「编辑画布」onto a second title line. */
+@container store (max-width: 720px) {
+  .studio-preview-hint {
+    display: none;
+  }
+}
+@container store (max-width: 592px) {
+  .studio-card-row {
+    padding: 0 8px;
+    font-size: var(--fs-xs);
+  }
+  /* The tools take their own row under the cards. */
+  .studio-deck-tools {
+    flex: 1 1 100%;
   }
   .studio-add {
-    margin-top: 0;
+    flex: 1 1 0;
+    min-width: 0;
+  }
+  .studio-deck-actions .btn.compact {
+    padding: 0 8px;
+    font-size: var(--fs-xs);
+  }
+  .studio-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .studio-hide-xs {
+    display: none;
   }
 }
 

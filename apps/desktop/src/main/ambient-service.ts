@@ -136,17 +136,20 @@ export class AmbientService {
     this.deps.save(this.config, this.history)
   }
   private resetDay() {
-    const today = day(this.now())
-    if (today !== this.history.day) {
+    const now = this.now()
+    const today = day(now)
+    const dayChanged = today !== this.history.day
+    if (dayChanged) {
       this.history.day = today
       this.history.shown = 0
       this.history.xRequests = 0
     }
-    this.history.seen = Object.fromEntries(
-      Object.entries(this.history.seen)
-        .filter(([, t]) => Number.isFinite(t) && t > this.now() - 7 * 86400000)
-        .slice(-512),
-    )
+    const entries = Object.entries(this.history.seen)
+    if (dayChanged || entries.length > 512) {
+      this.history.seen = Object.fromEntries(
+        entries.filter(([, t]) => Number.isFinite(t) && t > now - 7 * 86400000).slice(-512),
+      )
+    }
   }
   start() {
     this.stopped = false

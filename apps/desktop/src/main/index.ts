@@ -1,3 +1,6 @@
+import { formatSqliteSizeDetail, StartupTimer } from './startup-timer.js'
+import { AgentRefreshCoordinator } from './agent-refresh.js'
+import { pluginPlatformUrl } from '../plugin-platform-config.js'
 import { DeviceViewLeases } from './device-view-leases.js'
 import { createAssistantRuntime } from './assistant-runtime.js'
 import { registerAssistantIpc } from './assistant-ipc.js'
@@ -30,6 +33,7 @@ import {
 } from 'electron'
 import {
   type Agent,
+  type AgentEvent,
   type AgentType,
   type DeviceProvisioningErrorCode,
   type DeviceProvisioningRequest,
@@ -99,15 +103,26 @@ import {
   windowChromePalette,
   type WindowTheme,
 } from './window-chrome.js'
+import { attachWindowReveal } from './window-reveal.js'
+
+declare const __CODEPULSE_PLATFORM_URL__: string
+declare const __CODEPULSE_PLATFORM_ALLOW_HTTP__: boolean
+
+const startupTimer = new StartupTimer()
 
 const DISABLE_UPDATE_CHECK_ENV = 'CODEPULSE_DISABLE_UPDATE_CHECKS'
 const EVENT_RETENTION_MS = 30 * 24 * 60 * 60_000
 const EVENT_PRUNE_INTERVAL_MS = 24 * 60 * 60_000
+const EVENT_FIRST_PRUNE_DELAY_MS = 15_000
+const UPDATE_FIRST_CHECK_DELAY_MS = 10_000
+const DEFERRED_INIT_FALLBACK_MS = 1_500
+const MAX_PENDING_DB_EVENTS = 512
 /** Merges tray, focus, and renderer bootstrap refresh requests into one short batch. */
 const FOCUS_SYNC_DEBOUNCE_MS = 180
 
 let ambientRuntime: ReturnType<typeof createAmbientRuntime> | undefined
 let assistantRuntime: ReturnType<typeof createAssistantRuntime> | undefined
+let assistantInitAttempted = false
 let standardVisible = false
 let productShell: ProductShell | undefined
 let inkStatusRuntime: InkStatusRuntime | undefined
@@ -117,19 +132,31 @@ let screenWorkbench: ScreenWorkbenchWindow | undefined
 let mainWindow: BrowserWindow | null = null
 let tray: TrayController | null = null
 let server: LocalServer | null = null
+let localServerStartup: Promise<void> | null = null
 let deviceServer: DeviceServer | null = null
 let deviceUsb: DeviceUsbManager | null = null
 let displayBrowser: DisplayDeviceBrowser | null = null
+let deviceScanActive = false
+let provisioningActive = false
+let postProvisionWaiters = 0
 /** 本地 HTTP 服务是否已成功监听（失败时禁止配置 Hook，避免打到其它进程）。 */
 let localServerReady = false
 let db: DB | null = null
+let dbInitAttempted = false
+const pendingDbEvents: AgentEvent[] = []
+let deferredInitStarted = false
+let deferredInitTimer: NodeJS.Timeout | null = null
 let updateTimer: NodeJS.Timeout | null = null
+let firstUpdateTimer: NodeJS.Timeout | null = null
 let pruneTimer: NodeJS.Timeout | null = null
+let firstPruneTimer: NodeJS.Timeout | null = null
 let latestUpdate: UpdateInfo | null = null
 let checkingUpdate = false
 /** Reads per-request usage from CLI logs into SQLite for the Usage dashboard. */
 let usageScanner: UsageScanner | null = null
 let usageScanTimer: NodeJS.Timeout | null = null
+let firstUsageScanTimer: NodeJS.Timeout | null = null
+let usageDirty = true
 /** Desktop toast opt-in, persisted in userData; off until the user enables it in settings. */
 let notificationsEnabled = false
 let workVoice: WorkVoiceRuntime | undefined
@@ -150,8 +177,31 @@ let deviceProvisioning: DeviceProvisioningSnapshot = {
 const hub = new StatusHub()
 let hudSurface: HudSurface | null = null
 const focusSync = new FocusSyncScheduler(async () => {
+  if (localServerStartup) await localServerStartup.catch(() => undefined)
   await server?.syncSessions()
 }, FOCUS_SYNC_DEBOUNCE_MS)
+
+const agentRefresh = new AgentRefreshCoordinator({
+  run: async (ready) => {
+    return startupTimer.measureAsync('agents-refresh', async () => {
+      if (ready) await configureLocalAgents()
+      const agents = await detectAgents()
+      broadcast('codepulse:agents', agents)
+      return agents
+    })
+  },
+})
+
+function configuredPluginPlatformUrl(): string | undefined {
+  if (ambientRuntime?.plugins?.baseUrl) return ambientRuntime.plugins.baseUrl
+  try {
+    return pluginPlatformUrl(__CODEPULSE_PLATFORM_URL__, {
+      allowHttp: __CODEPULSE_PLATFORM_ALLOW_HTTP__,
+    })
+  } catch {
+    return undefined
+  }
+}
 
 /**
  * Starts a coalesced focus refresh without delaying Electron event handlers.
@@ -183,7 +233,6 @@ function showWindow(): void {
   standardVisible = true
   if (!mainWindow) {
     createWindow()
-    void refreshLocalAgents()
     scheduleFocusSync()
     return
   }
@@ -206,39 +255,57 @@ function hookBinDir(): string {
 
 function createWindow(): void {
   const chrome = windowChromePalette(windowTheme)
-  mainWindow = new BrowserWindow({
-    width: 1120,
-    height: 780,
-    minWidth: 720,
-    minHeight: 480,
-    show: false,
-    autoHideMenuBar: true,
-    title: 'CodePulse',
-    backgroundColor: chrome.backgroundColor,
-    icon: appIconPath(),
-    ...(process.platform === 'win32'
-      ? {
-          titleBarStyle: 'hidden' as const,
-          titleBarOverlay: {
-            color: chrome.overlayColor,
-            symbolColor: chrome.symbolColor,
-          },
-        }
-      : {}),
-    webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
-      contextIsolation: true,
-      nodeIntegration: false,
-    },
-  })
+  const isFirstWindow = !deferredInitStarted
+  mainWindow = startupTimer.measure(
+    'window-create',
+    () =>
+      new BrowserWindow({
+        width: 1120,
+        height: 780,
+        minWidth: 720,
+        minHeight: 480,
+        show: false,
+        autoHideMenuBar: true,
+        title: 'CodePulse',
+        backgroundColor: chrome.backgroundColor,
+        icon: appIconPath(),
+        ...(process.platform === 'win32'
+          ? {
+              titleBarStyle: 'hidden' as const,
+              titleBarOverlay: {
+                color: chrome.overlayColor,
+                symbolColor: chrome.symbolColor,
+              },
+            }
+          : {}),
+        webPreferences: {
+          preload: join(__dirname, '../preload/index.js'),
+          sandbox: false,
+          contextIsolation: true,
+          nodeIntegration: false,
+        },
+      }),
+  )
 
-  guardPluginNavigation(mainWindow.webContents, ambientRuntime?.plugins?.baseUrl, (url) =>
+  guardPluginNavigation(mainWindow.webContents, configuredPluginPlatformUrl(), (url) =>
     shell.openExternal(url),
   )
 
-  mainWindow.on('ready-to-show', () => {
-    if (standardVisible) mainWindow?.show()
+  attachWindowReveal(mainWindow, {
+    shouldShow: () => standardVisible && !shutdownStarted,
+    onReadyToShow: () => {
+      if (isFirstWindow) startupTimer.mark('window-ready-to-show')
+    },
+    onDidFinishLoad: () => {
+      if (isFirstWindow) startupTimer.mark('window-did-finish-load')
+    },
+    onSettled: (reason) => {
+      if (!isFirstWindow) return
+      if (reason === 'did-finish-load' || reason === 'timeout') {
+        startupTimer.mark('window-reveal-fallback', reason)
+      }
+      scheduleDeferredInit()
+    },
   })
   mainWindow.on('focus', () => {
     scheduleFocusSync()
@@ -269,10 +336,16 @@ let statusFlushTimer: NodeJS.Timeout | null = null
 
 function wireHub(): void {
   hub.on('event', (event) => {
-    if (!db) return
     // Skip pure internal quota/session-sync noise from stats DB (keeps dashboard
     // correct; tool storms still persist lifecycle events for analytics).
     if (event.internal?.quotaRefresh || event.internal?.sessionSync) return
+    usageDirty = true
+    if (!db) {
+      if (!dbInitAttempted && pendingDbEvents.length < MAX_PENDING_DB_EVENTS) {
+        pendingDbEvents.push(event)
+      }
+      return
+    }
     try {
       persistEvent(db, event)
     } catch (err) {
@@ -381,9 +454,13 @@ function deviceDisplaySnapshot(preview?: unknown) {
 const deviceViews = new Set<number>()
 const deviceLeases = new DeviceViewLeases(
   (active) => {
-    if (!deviceUsb) return
-    if (active && !shutdownStarted) deviceUsb.startScanning()
-    else deviceUsb.stopScanning()
+    deviceScanActive = active && !shutdownStarted
+    syncDisplayBrowser()
+    const usb = active && !shutdownStarted ? ensureDeviceUsb() : deviceUsb
+    if (usb) {
+      if (active && !shutdownStarted) usb.startScanning()
+      else usb.stopScanning()
+    }
     updateDeviceProvisioning({
       scanning: active && !shutdownStarted,
       phase:
@@ -431,9 +508,10 @@ function notifyInkDisplayChanged(): void {
   inkStatusRuntime?.refresh()
 }
 function applyInkRequest(request: unknown) {
+  const ambient = ensureAmbientRuntime()
   return applyInk(request, {
     shell: productShell!,
-    ambient: ambientRuntime!.service,
+    ambient: ambient.service,
     readDisplay: () =>
       readDeviceDisplayConfig(join(app.getPath('userData'), 'device-display.json')),
     writeDisplay: (display) =>
@@ -443,12 +521,12 @@ function applyInkRequest(request: unknown) {
       // Tick may select a card synchronously; do not publish any intermediate state.
       inkUpdateBatch++
       try {
-        ambientRuntime?.service.tick()
+        ambient.service.tick()
       } finally {
         inkUpdateBatch--
       }
       broadcast('codepulse:shell-status', productShell!.snapshot())
-      broadcast('codepulse:ambient-status', ambientRuntime!.service.snapshot())
+      broadcast('codepulse:ambient-status', ambient.service.snapshot())
       notifyInkDisplayChanged()
     },
   })
@@ -460,13 +538,14 @@ function registerIpc(): void {
     applyInkRequest(request),
   )
   ipcMain.handle('codepulse:ink-temporary-end', () => {
+    const ambient = ensureAmbientRuntime()
     inkUpdateBatch++
     try {
-      endInkTemporary(ambientRuntime!.service, assistantRuntime?.service)
+      endInkTemporary(ambient.service, assistantRuntime?.service)
     } finally {
       inkUpdateBatch--
     }
-    broadcast('codepulse:ambient-status', ambientRuntime!.service.snapshot())
+    broadcast('codepulse:ambient-status', ambient.service.snapshot())
     if (assistantRuntime)
       broadcast('codepulse:assistant-status', assistantRuntime.service.snapshot())
     notifyInkDisplayChanged()
@@ -474,7 +553,7 @@ function registerIpc(): void {
   })
   registerAssistantIpc(
     ipcMain,
-    () => assistantRuntime,
+    () => ensureAssistantRuntime(),
     () => deviceDisplaySnapshot().status,
     () => ambientRuntime?.service.dismissTemporary(),
   )
@@ -492,22 +571,34 @@ function registerIpc(): void {
     trusted: (event) =>
       event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame,
     theme: () => windowTheme,
-    open: (theme, options) => ambientRuntime!.openPlugins(theme, options),
-    refresh: () => ambientRuntime?.plugins?.refresh(true) ?? Promise.resolve(),
+    open: (theme, options) => ensureAmbientRuntime().openPlugins(theme, options),
+    refresh: () => ensureAmbientRuntime().plugins?.refresh(true) ?? Promise.resolve(),
     list: () =>
-      ambientRuntime?.plugins?.list() ??
+      ensureAmbientRuntime().plugins?.list() ??
       Promise.resolve({ state: 'offline', platformOrigin: '', plugins: [] }),
     setEnabled: (id, enabled) =>
-      ambientRuntime?.plugins?.setEnabled(id, enabled) ??
+      ensureAmbientRuntime().plugins?.setEnabled(id, enabled) ??
       Promise.resolve({ error: '插件平台地址无效' }),
     uninstall: (id) =>
-      ambientRuntime?.plugins?.uninstall(id) ?? Promise.resolve({ error: '插件平台地址无效' }),
-    logos: ambientRuntime!.pluginLogos,
+      ensureAmbientRuntime().plugins?.uninstall(id) ??
+      Promise.resolve({ error: '插件平台地址无效' }),
+    logos: {
+      list: () => ensureAmbientRuntime().pluginLogos.list(),
+      pick: (id) => ensureAmbientRuntime().pluginLogos.pick(id),
+      reset: (id) => ensureAmbientRuntime().pluginLogos.reset(id),
+    },
   })
   ipcMain.handle('codepulse:hud-preview', () => hudSurface?.snapshot() ?? null)
   registerAmbientIpc(
     ipcMain,
-    ambientRuntime!,
+    {
+      get service() {
+        return ensureAmbientRuntime().service
+      },
+      setYuanbaoKey: (input) => ensureAmbientRuntime().setYuanbaoKey(input),
+      importImage: (bytes, name) => ensureAmbientRuntime().importImage(bytes, name),
+      setKey: (provider, key) => ensureAmbientRuntime().setKey(provider, key),
+    },
     () => deviceDisplaySnapshot().status,
     (url) => shell.openExternal(url),
     () => assistantRuntime?.service.clearTemporaryInk(),
@@ -566,6 +657,7 @@ function registerIpc(): void {
       : setWindowTheme(theme, BrowserWindow.fromWebContents(event.sender)),
   )
   ipcMain.handle('codepulse:detect-agents', async (event) => {
+    if (localServerStartup) await localServerStartup.catch(() => undefined)
     const agents = await refreshLocalAgents()
     return hudSurface?.owns(event.sender) ? hudSurface.agents(agents) : agents
   })
@@ -620,7 +712,8 @@ function registerIpc(): void {
   })
   ipcMain.handle('codepulse:get-device-provisioning', () => deviceProvisioning)
   ipcMain.handle('codepulse:start-device-scan', (event) => {
-    if (!deviceUsb) return deviceProvisioning
+    if (shutdownStarted) return deviceProvisioning
+    ensureDeviceUsb()
     trackDeviceView(event.sender)
     deviceLeases.start(event.sender.id)
     return deviceProvisioning
@@ -638,7 +731,9 @@ function registerIpc(): void {
     if (!request) {
       return updateDeviceProvisioning({ phase: 'error', errorCode: 'invalid_input' })
     }
-    if (!deviceUsb || !deviceServer) {
+    if (localServerStartup) await localServerStartup.catch(() => undefined)
+    const usb = ensureDeviceUsb()
+    if (!usb || !deviceServer) {
       return updateDeviceProvisioning({
         phase: 'error',
         errorCode: 'device_server_unavailable',
@@ -647,6 +742,8 @@ function registerIpc(): void {
 
     trackDeviceView(event.sender)
     if (!deviceLeases.claim(event.sender.id)) return deviceProvisioning
+    provisioningActive = true
+    syncDisplayBrowser()
     updateDeviceProvisioning({
       scanning: false,
       phase: 'sending',
@@ -655,7 +752,7 @@ function registerIpc(): void {
       errorCode: undefined,
     })
     try {
-      const result = await deviceUsb.provision(
+      const result = await usb.provision(
         request,
         {
           serverId: deviceServer.serverId,
@@ -678,7 +775,14 @@ function registerIpc(): void {
         runtimeState: 'ready',
         errorCode: undefined,
       })
-      void displayBrowser?.waitForDevice(result.deviceId, 15_000)
+      postProvisionWaiters += 1
+      syncDisplayBrowser()
+      void (
+        displayBrowser?.waitForDevice(result.deviceId, 15_000) ?? Promise.resolve(undefined)
+      ).finally(() => {
+        postProvisionWaiters = Math.max(0, postProvisionWaiters - 1)
+        syncDisplayBrowser()
+      })
       return snapshot
     } catch (error) {
       const errorCode = deviceProvisioningErrorCode(error)
@@ -687,7 +791,9 @@ function registerIpc(): void {
         errorCode,
       })
     } finally {
+      provisioningActive = false
       deviceLeases.finish(event.sender.id)
+      syncDisplayBrowser()
     }
   })
   ipcMain.handle('codepulse:cancel-device-provisioning', (event) => {
@@ -696,227 +802,202 @@ function registerIpc(): void {
   })
 }
 
-async function bootstrap(): Promise<void> {
-  Menu.setApplicationMenu(null)
-  notificationsEnabled = readNotificationsEnabled(notificationSettingsPath())
-  workVoice = new WorkVoiceRuntime(
-    readWorkVoiceTargets(join(app.getPath('userData'), 'work-voice-settings.json')),
-    (snapshot) => broadcast('codepulse:work-voice', snapshot),
-  )
-
+function ensureDb(): DB | null {
+  if (db || dbInitAttempted) return db
+  dbInitAttempted = true
   const dbPath = join(app.getPath('userData'), 'codepulse.sqlite')
-  try {
-    const opened = openDb(dbPath)
-    db = opened.db
-    usageScanner = createUsageScanner(opened.sqlite)
-    console.log(`[codepulse] SQLite ready at ${dbPath}`)
-  } catch (err) {
-    db = null
-    console.error('[codepulse] SQLite unavailable - running without persistence', err)
-    console.error(
-      '[codepulse] Live dashboard still works; the Usage page stays empty until SQLite loads.',
-    )
-  }
+  const detail = startupTimer.enabled ? formatSqliteSizeDetail(dbPath) : undefined
+  startupTimer.measure(
+    'db-open',
+    () => {
+      try {
+        const opened = openDb(dbPath)
+        db = opened.db
+        usageScanner = createUsageScanner(opened.sqlite)
+        console.log(`[codepulse] SQLite ready at ${dbPath}`)
+        if (pendingDbEvents.length > 0) {
+          const queued = pendingDbEvents.splice(0)
+          for (const event of queued) {
+            try {
+              persistEvent(db, event)
+            } catch (err) {
+              console.error('[codepulse] failed to persist buffered event', err)
+            }
+          }
+        }
+      } catch (err) {
+        db = null
+        pendingDbEvents.length = 0
+        console.error('[codepulse] SQLite unavailable - running without persistence', err)
+        console.error(
+          '[codepulse] Live dashboard still works; the Usage page stays empty until SQLite loads.',
+        )
+      }
+    },
+    detail,
+  )
+  return db
+}
 
-  // Both presentations ship with this host, in development and inside app.asar.
-  hudSurface = new HudSurface(
-    hub,
-    join(__dirname, '../hud'),
-    join(app.getPath('userData'), 'hud-workspaces.json'),
-    () => {
-      if (!shutdownStarted) productShell?.refresh()
-    },
-    () => {
-      if (shutdownStarted) return
-      notifyInkDisplayChanged()
-    },
-    (orbPosition) => {
-      if (!shutdownStarted) productShell?.setHudSettings({ orbPosition })
-    },
-  )
-  hudSurface.registerIpc()
-  screenWorkbench = new ScreenWorkbenchWindow({
-    preload: join(__dirname, '../preload/index.js'),
-    renderer: join(__dirname, '../renderer/index.html'),
-    icon: appIconPath(),
-    devUrl: process.env.ELECTRON_RENDERER_URL,
-  })
-  const shellStore = shellPreferenceStore(join(app.getPath('userData'), 'product-shell.json'))
-  productShell = new ProductShell(
-    shellStore.read(),
-    shellStore.write,
-    {
-      hudAvailable: () => Boolean(hudSurface),
-      hudVisible: () => hudSurface?.isVisible() ?? false,
-      standard: showWindow,
-      hud: () =>
-        hudSurface?.open(
-          mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : undefined,
-        ),
-      screen: () => screenWorkbench?.open(),
-      hideStandard: () => {
-        standardVisible = false
-        mainWindow?.hide()
-      },
-      hideHud: () => hudSurface?.hide(),
-      hudSettingsChanged: (settings) => hudSurface?.syncSettings(settings),
-    },
-    (state) => {
-      if (inkUpdateBatch) return
-      broadcast('codepulse:shell-status', state)
-      ambientRuntime?.service.tick()
-      notifyInkDisplayChanged()
-    },
-  )
-  hudSurface.syncSettings(productShell.snapshot().hudSettings)
-  ambientRuntime = createAmbientRuntime(app.getPath('userData'), {
-    pluginsChanged: () => broadcast('plugins:changed', undefined),
-    status: () => hudSurface?.snapshot() ?? hub.snapshot(),
-    automaticAllowed: () => inkAllowsAmbient(productShell!.snapshot().inkPlan, Date.now()),
-    plan: () => productShell!.snapshot().inkPlan,
-    changed: () => {
-      if (inkUpdateBatch) return
-      if (ambientRuntime) broadcast('codepulse:ambient-status', ambientRuntime.service.snapshot())
-      notifyInkDisplayChanged()
-    },
-  })
-  const initialPlan = productShell.snapshot().inkPlan
-  const ambientConfig = ambientRuntime.service.getConfig()
-  const initialEnabled = initialPlan.mode === 'cycle' && initialPlan.items.includes('ambient')
-  if (
-    ambientConfig.enabled !== initialEnabled ||
-    ambientConfig.displayMinutes !== initialPlan.intervalMinutes
-  ) {
-    try {
-      ambientRuntime.service.configure({
-        ...ambientConfig,
-        enabled: initialEnabled,
-        displayMinutes: initialPlan.intervalMinutes,
-      })
-    } catch {
-      console.warn('[codepulse] saved ambient settings could not follow the playlist')
-    }
-  }
-  ambientRuntime.service.start()
-  try {
-    assistantRuntime = createAssistantRuntime(app.getPath('userData'), {
-      automaticAllowed: () =>
-        inkFeatureAt(productShell!.snapshot().inkPlan, Date.now()) === 'todos',
+function ensureAmbientRuntime(): ReturnType<typeof createAmbientRuntime> {
+  if (ambientRuntime) return ambientRuntime
+  return startupTimer.measure('ambient-init', () => {
+    const runtime = createAmbientRuntime(app.getPath('userData'), {
+      pluginsChanged: () => broadcast('plugins:changed', undefined),
+      status: () => hudSurface?.snapshot() ?? hub.snapshot(),
+      automaticAllowed: () => inkAllowsAmbient(productShell!.snapshot().inkPlan, Date.now()),
+      plan: () => productShell!.snapshot().inkPlan,
       changed: () => {
         if (inkUpdateBatch) return
-        if (assistantRuntime)
-          broadcast('codepulse:assistant-status', assistantRuntime.service.snapshot())
+        if (ambientRuntime) broadcast('codepulse:ambient-status', ambientRuntime.service.snapshot())
         notifyInkDisplayChanged()
       },
-      notify: (title) => {
-        if (!Notification.isSupported()) return false
-        const notification = new Notification({
-          title: 'CodePulse · 待办提醒',
-          body: title,
-          silent: true,
-        })
-        notification.on('click', () => {
-          productShell?.navigate('assistant')
-          showWindow()
-        })
-        notification.show()
-        return true
-      },
     })
-    assistantRuntime.service.start()
-  } catch {
-    console.error(
-      '[codepulse] local assistant storage unavailable; existing work and usage remain available',
-    )
-  }
-  inkStatusRuntime = new InkStatusRuntime({
-    read: inkStatusInput,
-    publish: (status) => broadcast('codepulse:ink-status', status),
-    advance: () => {
-      inkUpdateBatch++
+    ambientRuntime = runtime
+    const initialPlan = productShell!.snapshot().inkPlan
+    const ambientConfig = runtime.service.getConfig()
+    const initialEnabled = initialPlan.mode === 'cycle' && initialPlan.items.includes('ambient')
+    if (
+      ambientConfig.enabled !== initialEnabled ||
+      ambientConfig.displayMinutes !== initialPlan.intervalMinutes
+    ) {
       try {
-        ambientRuntime?.service.tick()
-      } finally {
-        inkUpdateBatch--
+        runtime.service.configure({
+          ...ambientConfig,
+          enabled: initialEnabled,
+          displayMinutes: initialPlan.intervalMinutes,
+        })
+      } catch {
+        console.warn('[codepulse] saved ambient settings could not follow the playlist')
       }
-      if (ambientRuntime) broadcast('codepulse:ambient-status', ambientRuntime.service.snapshot())
-      deviceServer?.notifyChanged()
-      broadcast('codepulse:device-display', deviceDisplaySnapshot())
-    },
+    }
+    if (!shutdownStarted) runtime.service.start()
+    return runtime
   })
-  inkStatusRuntime.refresh()
-  wireHub()
-  registerIpc()
+}
 
-  try {
-    // Binding/authentication must finish before hooks or LAN startup. Historical
-    // hydration continues through Hub events and must not keep the UI/LAN offline.
-    server = await startLocalServer({
-      hub,
-      mimoCookieProvider: provideMimoCookie,
-      waitForInitialSync: false,
-    })
-    localServerReady = true
-    console.log(`[codepulse] local server listening on ${server.url}`)
-    console.log(
-      `[codepulse] session-sync loading in background: ${hub.snapshot().agents.length} current agent slot(s)`,
-    )
-  } catch (err) {
-    localServerReady = false
-    server = null
-    console.error('[codepulse] failed to start local server — hooks will NOT be configured', err)
-  }
-
-  const deviceConfig = readDeviceServerConfig()
-  if (deviceConfig.enabled) {
+function ensureAssistantRuntime(): ReturnType<typeof createAssistantRuntime> | undefined {
+  if (assistantRuntime || assistantInitAttempted) return assistantRuntime
+  assistantInitAttempted = true
+  return startupTimer.measure('assistant-init', () => {
     try {
-      deviceServer = await startDeviceServer({
-        hub,
-        registerWorkVoiceRoutes: (app) => registerWorkVoiceRoutes(app, workVoice!.delivery),
-        registerAssistantRoutes: assistantRuntime
-          ? (app) => registerAssistantRoutes(app, assistantRuntime!.service)
-          : undefined,
-        projectStatus: projectDeviceDisplay,
-        getDisplayConfig: () =>
-          readDeviceDisplayConfig(join(app.getPath('userData'), 'device-display.json')),
-        onStatusRead: () => {
-          inkLastSeenAt = Date.now()
-          inkStatusRuntime?.statusRead(inkLastSeenAt)
+      const runtime = createAssistantRuntime(app.getPath('userData'), {
+        automaticAllowed: () =>
+          inkFeatureAt(productShell!.snapshot().inkPlan, Date.now()) === 'todos',
+        changed: () => {
+          if (inkUpdateBatch) return
+          if (assistantRuntime)
+            broadcast('codepulse:assistant-status', assistantRuntime.service.snapshot())
+          notifyInkDisplayChanged()
         },
-        host: deviceConfig.host,
-        port: deviceConfig.port,
-        authToken: deviceConfig.authToken,
-        onMdnsError: (message) => console.warn(`[codepulse] device mDNS: ${message}`),
+        notify: (title) => {
+          if (!Notification.isSupported()) return false
+          const notification = new Notification({
+            title: 'CodePulse · 待办提醒',
+            body: title,
+            silent: true,
+          })
+          notification.on('click', () => {
+            productShell?.navigate('assistant')
+            showWindow()
+          })
+          notification.show()
+          return true
+        },
       })
-      console.log(`[codepulse] LAN device server listening on ${deviceServer.url}`)
-      inkStatusRuntime.refresh()
-      console.log(
-        deviceServer.authTokenPath
-          ? `[codepulse] device token stored at ${deviceServer.authTokenPath}`
-          : '[codepulse] device token loaded from CODEPULSE_DEVICE_TOKEN',
-      )
-    } catch (err) {
-      deviceServer = null
+      assistantRuntime = runtime
+      if (!shutdownStarted) runtime.service.start()
+    } catch {
       console.error(
-        `[codepulse] failed to start LAN device server (default token path: ${defaultDeviceAuthPath()})`,
-        err,
+        '[codepulse] local assistant storage unavailable; existing work and usage remain available',
       )
     }
-  }
+    return assistantRuntime
+  })
+}
 
-  startDeviceIntegrations()
-
-  // Only wire CLI hooks when our loopback server owns the port.
-  if (localServerReady) {
-    await refreshLocalAgents()
-  } else {
-    console.warn(
-      '[codepulse] skipped agent hook configuration because local server is not listening',
-    )
+function ensureDeviceUsb(): DeviceUsbManager {
+  if (!deviceUsb) {
+    deviceUsb = new DeviceUsbManager({
+      onDevices: (devices) => updateDeviceProvisioning({ devices }),
+    })
   }
+  return deviceUsb
+}
+
+function syncDisplayBrowser(): void {
+  const needed =
+    !shutdownStarted &&
+    (deviceScanActive ||
+      provisioningActive ||
+      postProvisionWaiters > 0 ||
+      Boolean(screenWorkbench?.isOpen()))
+  if (needed) {
+    if (displayBrowser) return
+    try {
+      const browser = new DisplayDeviceBrowser({
+        onUpdate: (displays) => updateDeviceProvisioning({ displays }),
+        onError: (message) => console.warn(`[codepulse] display discovery: ${message}`),
+      })
+      browser.start()
+      displayBrowser = browser
+    } catch (error) {
+      displayBrowser = null
+      console.warn(`[codepulse] display discovery unavailable: ${safeErrorMessage(error)}`)
+    }
+    return
+  }
+  if (!displayBrowser) return
+  const active = displayBrowser
+  displayBrowser = null
+  void active.close().catch(() => undefined)
+}
+
+function scheduleDeferredInit(): void {
+  if (deferredInitStarted || shutdownStarted) return
+  deferredInitStarted = true
+  if (deferredInitTimer) {
+    clearTimeout(deferredInitTimer)
+    deferredInitTimer = null
+  }
+  // Yield one tick after ready-to-show so Chromium paints the first frame before secondary init.
+  setImmediate(() => {
+    if (shutdownStarted) return
+    startupTimer.measure('deferred-init', () => {
+      ensureDb()
+      ensureAmbientRuntime()
+      ensureAssistantRuntime()
+      inkStatusRuntime?.refresh()
+      startMaintenanceTimers()
+    })
+  })
+}
+
+async function startLocalAndDeviceServers(): Promise<void> {
+  await startupTimer.measureAsync('local-server', async () => {
+    try {
+      // Binding/authentication must finish before hooks or LAN startup. Historical
+      // hydration continues through Hub events and must not keep the UI/LAN offline.
+      server = await startLocalServer({
+        hub,
+        mimoCookieProvider: provideMimoCookie,
+        waitForInitialSync: false,
+      })
+      localServerReady = true
+      console.log(`[codepulse] local server listening on ${server.url}`)
+      console.log(
+        `[codepulse] session-sync loading in background: ${hub.snapshot().agents.length} current agent slot(s)`,
+      )
+    } catch (err) {
+      localServerReady = false
+      server = null
+      console.error('[codepulse] failed to start local server — hooks will NOT be configured', err)
+    }
+  })
+
+  if (shutdownStarted) return
 
   hub.startWatchdog()
-  startMaintenanceTimers()
 
   // Wake from sleep / lid open: CLI may have advanced while we were frozen.
   try {
@@ -927,26 +1008,177 @@ async function bootstrap(): Promise<void> {
     // powerMonitor unavailable in some environments
   }
 
-  tray = new TrayController({
-    onOpen: () => productShell?.restore(),
-    onRestoreConfigsAndQuit: () => {
-      void restoreConfigsAndQuit()
-    },
-    onQuit: () => {
-      app.quit()
-    },
-  })
-  // Until the dashboard restores the user's saved choice: Chinese on a Chinese
-  // system, English elsewhere (including the POSIX C locale).
-  setLocale(app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en')
+  // Only wire CLI hooks when our loopback server owns the port.
+  if (localServerReady) {
+    void refreshLocalAgents()
+  } else {
+    console.warn(
+      '[codepulse] skipped agent hook configuration because local server is not listening',
+    )
+  }
 
-  productShell.restore()
-  // Safety net: rescan after the window is up (covers late-arriving rollouts).
-  scheduleFocusSync()
-  void checkForUpdatesOnce()
+  const deviceConfig = readDeviceServerConfig()
+  if (deviceConfig.enabled) {
+    const assistant = ensureAssistantRuntime()
+    await startupTimer.measureAsync('device-server', async () => {
+      try {
+        deviceServer = await startDeviceServer({
+          hub,
+          registerWorkVoiceRoutes: (app) => registerWorkVoiceRoutes(app, workVoice!.delivery),
+          registerAssistantRoutes: assistant
+            ? (app) => registerAssistantRoutes(app, assistant.service)
+            : undefined,
+          projectStatus: projectDeviceDisplay,
+          getDisplayConfig: () =>
+            readDeviceDisplayConfig(join(app.getPath('userData'), 'device-display.json')),
+          onStatusRead: () => {
+            inkLastSeenAt = Date.now()
+            inkStatusRuntime?.statusRead(inkLastSeenAt)
+          },
+          host: deviceConfig.host,
+          port: deviceConfig.port,
+          authToken: deviceConfig.authToken,
+          onMdnsError: (message) => console.warn(`[codepulse] device mDNS: ${message}`),
+        })
+        console.log(`[codepulse] LAN device server listening on ${deviceServer.url}`)
+        updateDeviceProvisioning({
+          serverAvailable: true,
+          serverId: deviceServer.serverId,
+          serverPort: deviceServer.port,
+        })
+        inkStatusRuntime?.refresh()
+        console.log(
+          deviceServer.authTokenPath
+            ? `[codepulse] device token stored at ${deviceServer.authTokenPath}`
+            : '[codepulse] device token loaded from CODEPULSE_DEVICE_TOKEN',
+        )
+      } catch (err) {
+        deviceServer = null
+        console.error(
+          `[codepulse] failed to start LAN device server (default token path: ${defaultDeviceAuthPath()})`,
+          err,
+        )
+      }
+    })
+  }
 }
 
-function startDeviceIntegrations(): void {
+async function bootstrap(): Promise<void> {
+  startupTimer.setLogFile(join(app.getPath('userData'), 'startup-timing.log'))
+  startupTimer.mark('app-ready')
+
+  startupTimer.measure('core-init', () => {
+    Menu.setApplicationMenu(null)
+    notificationsEnabled = readNotificationsEnabled(notificationSettingsPath())
+    workVoice = new WorkVoiceRuntime(
+      readWorkVoiceTargets(join(app.getPath('userData'), 'work-voice-settings.json')),
+      (snapshot) => broadcast('codepulse:work-voice', snapshot),
+    )
+
+    // Both presentations ship with this host, in development and inside app.asar.
+    hudSurface = new HudSurface(
+      hub,
+      join(__dirname, '../hud'),
+      join(app.getPath('userData'), 'hud-workspaces.json'),
+      () => {
+        if (!shutdownStarted) productShell?.refresh()
+      },
+      () => {
+        if (shutdownStarted) return
+        notifyInkDisplayChanged()
+      },
+      (orbPosition) => {
+        if (!shutdownStarted) productShell?.setHudSettings({ orbPosition })
+      },
+    )
+    hudSurface.registerIpc()
+    screenWorkbench = new ScreenWorkbenchWindow({
+      preload: join(__dirname, '../preload/index.js'),
+      renderer: join(__dirname, '../renderer/index.html'),
+      icon: appIconPath(),
+      devUrl: process.env.ELECTRON_RENDERER_URL,
+      onOpenChanged: () => syncDisplayBrowser(),
+    })
+    const shellStore = shellPreferenceStore(join(app.getPath('userData'), 'product-shell.json'))
+    productShell = new ProductShell(
+      shellStore.read(),
+      shellStore.write,
+      {
+        hudAvailable: () => Boolean(hudSurface),
+        hudVisible: () => hudSurface?.isVisible() ?? false,
+        standard: showWindow,
+        hud: () =>
+          hudSurface?.open(
+            mainWindow && !mainWindow.isDestroyed() ? mainWindow.getBounds() : undefined,
+          ),
+        screen: () => screenWorkbench?.open(),
+        hideStandard: () => {
+          standardVisible = false
+          mainWindow?.hide()
+        },
+        hideHud: () => hudSurface?.hide(),
+        hudSettingsChanged: (settings) => hudSurface?.syncSettings(settings),
+      },
+      (state) => {
+        if (inkUpdateBatch) return
+        broadcast('codepulse:shell-status', state)
+        ambientRuntime?.service.tick()
+        notifyInkDisplayChanged()
+      },
+    )
+    hudSurface.syncSettings(productShell.snapshot().hudSettings)
+
+    inkStatusRuntime = new InkStatusRuntime({
+      read: inkStatusInput,
+      publish: (status) => broadcast('codepulse:ink-status', status),
+      advance: () => {
+        inkUpdateBatch++
+        try {
+          ambientRuntime?.service.tick()
+        } finally {
+          inkUpdateBatch--
+        }
+        if (ambientRuntime) broadcast('codepulse:ambient-status', ambientRuntime.service.snapshot())
+        deviceServer?.notifyChanged()
+        broadcast('codepulse:device-display', deviceDisplaySnapshot())
+      },
+    })
+    initDeviceProvisioningState()
+    wireHub()
+    registerIpc()
+
+    tray = new TrayController({
+      onOpen: () => productShell?.restore(),
+      onRestoreConfigsAndQuit: () => {
+        void restoreConfigsAndQuit()
+      },
+      onQuit: () => {
+        app.quit()
+      },
+    })
+    // Until the dashboard restores the user's saved choice: Chinese on a Chinese
+    // system, English elsewhere (including the POSIX C locale).
+    setLocale(app.getLocale().toLowerCase().startsWith('zh') ? 'zh' : 'en')
+  })
+
+  // Open the window immediately so Chromium boots in parallel with local-server startup.
+  productShell!.restore()
+  startupTimer.mark('bootstrap-window-requested')
+
+  // Guarantee deferred services still start even if ready-to-show is delayed.
+  deferredInitTimer = setTimeout(() => {
+    deferredInitTimer = null
+    scheduleDeferredInit()
+  }, DEFERRED_INIT_FALLBACK_MS)
+  deferredInitTimer.unref?.()
+
+  localServerStartup = startLocalAndDeviceServers().finally(() => {
+    localServerStartup = null
+  })
+  await localServerStartup
+}
+
+function initDeviceProvisioningState(): void {
   const fallbackHost = preferredLanIpv4()
   deviceProvisioning = {
     serverAvailable: deviceServer !== null,
@@ -957,20 +1189,6 @@ function startDeviceIntegrations(): void {
     displays: [],
     phase: 'idle',
     updatedAt: Date.now(),
-  }
-
-  deviceUsb = new DeviceUsbManager({
-    onDevices: (devices) => updateDeviceProvisioning({ devices }),
-  })
-  try {
-    displayBrowser = new DisplayDeviceBrowser({
-      onUpdate: (displays) => updateDeviceProvisioning({ displays }),
-      onError: (message) => console.warn(`[codepulse] display discovery: ${message}`),
-    })
-    displayBrowser.start()
-  } catch (error) {
-    displayBrowser = null
-    console.warn(`[codepulse] display discovery unavailable: ${safeErrorMessage(error)}`)
   }
 }
 
@@ -1026,12 +1244,25 @@ function safeErrorMessage(error: unknown): string {
 }
 
 function startMaintenanceTimers(): void {
-  prunePersistedEvents()
   startUsageScans()
 
+  if (firstPruneTimer) clearTimeout(firstPruneTimer)
+  firstPruneTimer = setTimeout(() => {
+    firstPruneTimer = null
+    prunePersistedEvents(true)
+  }, EVENT_FIRST_PRUNE_DELAY_MS)
+  firstPruneTimer.unref?.()
+
   if (pruneTimer) clearInterval(pruneTimer)
-  pruneTimer = setInterval(prunePersistedEvents, EVENT_PRUNE_INTERVAL_MS)
+  pruneTimer = setInterval(() => prunePersistedEvents(false), EVENT_PRUNE_INTERVAL_MS)
   pruneTimer.unref?.()
+
+  if (firstUpdateTimer) clearTimeout(firstUpdateTimer)
+  firstUpdateTimer = setTimeout(() => {
+    firstUpdateTimer = null
+    void checkForUpdatesOnce()
+  }, UPDATE_FIRST_CHECK_DELAY_MS)
+  firstUpdateTimer.unref?.()
 
   if (updateTimer) clearInterval(updateTimer)
   updateTimer = setInterval(() => {
@@ -1072,17 +1303,26 @@ async function shutdownRuntime(): Promise<void> {
 }
 
 function stopMaintenanceTimers(): void {
+  if (deferredInitTimer) clearTimeout(deferredInitTimer)
+  if (firstPruneTimer) clearTimeout(firstPruneTimer)
   if (pruneTimer) clearInterval(pruneTimer)
+  if (firstUpdateTimer) clearTimeout(firstUpdateTimer)
   if (updateTimer) clearInterval(updateTimer)
+  if (firstUsageScanTimer) clearTimeout(firstUsageScanTimer)
   if (usageScanTimer) clearInterval(usageScanTimer)
+  deferredInitTimer = null
+  firstPruneTimer = null
   pruneTimer = null
+  firstUpdateTimer = null
   updateTimer = null
+  firstUsageScanTimer = null
   usageScanTimer = null
 }
 
 /** Background rescans keep the ledger current; the dashboard also rescans on open. */
 const USAGE_SCAN_INTERVAL_MS = 60_000
-const USAGE_FIRST_SCAN_DELAY_MS = 3_000
+const USAGE_IDLE_SCAN_INTERVAL_MS = 5 * 60_000
+const USAGE_FIRST_SCAN_DELAY_MS = 15_000
 
 function createUsageScanner(
   sqlite: ConstructorParameters<typeof UsageScanner>[0]['sqlite'],
@@ -1101,6 +1341,7 @@ function createUsageScanner(
 
 function runUsageScan(): Promise<void> {
   if (!usageScanner) return Promise.resolve()
+  usageDirty = false
   return usageScanner.scan().then(
     (result) => {
       if (result.changedFiles > 0) {
@@ -1110,22 +1351,41 @@ function runUsageScan(): Promise<void> {
         )
       }
     },
-    (err) => console.error('[codepulse] usage scan failed', err),
+    (err) => {
+      usageDirty = true
+      console.error('[codepulse] usage scan failed', err)
+    },
   )
 }
 
 function startUsageScans(): void {
   if (!usageScanner) return
-  const first = setTimeout(() => void runUsageScan(), USAGE_FIRST_SCAN_DELAY_MS)
-  first.unref?.()
+  if (firstUsageScanTimer) clearTimeout(firstUsageScanTimer)
+  firstUsageScanTimer = setTimeout(() => {
+    firstUsageScanTimer = null
+    void runUsageScan()
+  }, USAGE_FIRST_SCAN_DELAY_MS)
+  firstUsageScanTimer.unref?.()
   if (usageScanTimer) clearInterval(usageScanTimer)
-  usageScanTimer = setInterval(() => void runUsageScan(), USAGE_SCAN_INTERVAL_MS)
+  usageScanTimer = setInterval(() => {
+    if (!usageScanner) return
+    const lastScan = usageScanner.lastScanAt
+    if (
+      !usageDirty &&
+      lastScan !== undefined &&
+      Date.now() - lastScan < USAGE_IDLE_SCAN_INTERVAL_MS
+    ) {
+      return
+    }
+    void runUsageScan()
+  }, USAGE_SCAN_INTERVAL_MS)
   usageScanTimer.unref?.()
 }
 
 async function getUsageSnapshot(
   query: Partial<UsageLedgerQuery> | undefined,
 ): Promise<UsageLedgerSnapshot | null> {
+  ensureDb()
   const sqlite = usageScanner?.options.sqlite
   if (!sqlite) return null
   await runUsageScan()
@@ -1138,13 +1398,23 @@ async function getUsageSnapshot(
   }
 }
 
-function prunePersistedEvents(): void {
+function prunePersistedEvents(measureStartup = false): void {
   if (!db) return
-  try {
-    pruneEventsBefore(db, Date.now() - EVENT_RETENTION_MS)
-  } catch (err) {
-    console.error('[codepulse] failed to prune old events', err)
+  const run = (): void => {
+    try {
+      pruneEventsBefore(db!, Date.now() - EVENT_RETENTION_MS)
+    } catch (err) {
+      console.error('[codepulse] failed to prune old events', err)
+    }
   }
+  if (!measureStartup) {
+    run()
+    return
+  }
+  const detail = startupTimer.enabled
+    ? formatSqliteSizeDetail(join(app.getPath('userData'), 'codepulse.sqlite'))
+    : undefined
+  startupTimer.measure('db-prune-events', run, detail)
 }
 
 function updateTrayIfChanged(snapshot: StatusSnapshot): void {
@@ -1401,18 +1671,11 @@ async function restoreConfigsAndQuit(): Promise<void> {
   app.quit()
 }
 
-async function refreshLocalAgents(): Promise<Agent[]> {
-  if (!localServerReady) {
-    const agents = await detectAgents()
-    broadcast('codepulse:agents', agents)
-    return agents
-  }
-  await configureLocalAgents()
-  const agents = await detectAgents()
-  broadcast('codepulse:agents', agents)
-  return agents
+function refreshLocalAgents(): Promise<Agent[]> {
+  return agentRefresh.refresh(localServerReady)
 }
 
+startupTimer.mark('module-loaded')
 app.setName('CodePulse')
 if (process.platform === 'win32') {
   app.setAppUserModelId('CodePulse')

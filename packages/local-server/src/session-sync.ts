@@ -13,17 +13,20 @@
  */
 import { watch, type FSWatcher } from 'node:fs'
 import { createHash } from 'node:crypto'
-import { readdir, readFile, stat, open } from 'node:fs/promises'
+import { access, readdir, readFile, stat, open } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { basename, isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join, posix as posixPath, win32 as win32Path } from 'node:path'
 import {
   codexQuotaFamily,
+  isActiveState,
   isCodexAuxiliarySession,
   type AgentEvent,
+  type StatusSnapshot,
   type TokenPayload,
   type TurnTiming,
 } from '@codepulse/shared'
 import type { StatusHub } from '@codepulse/core'
+import { commonBinDirectories } from './agent-detect.js'
 import {
   asRecord,
   pickNumber,
@@ -97,17 +100,21 @@ const QUOTA_RESET_TOLERANCE_MS = 60_000
 const CODEX_QUOTA_FALLBACK_MS = 48 * 60 * 60_000
 /** Fewer boot rescans → less mutex pile-up; 0 + 0.5s + 2s still catches late writers. */
 const BOOT_OFFSETS_MS = [0, 500, 2_000] as const
-/** Steady full rescan when fs.watch is flaky (Windows). Lower = lower worst-case lag. */
-const STEADY_INTERVAL_MS = 3_500
+/** Active fallback rescan interval while a visible task is running or awaiting input. */
+export const ACTIVE_STEADY_INTERVAL_MS = 5_000
+/** Idle fallback rescan interval when no task is active; hooks and fs.watch cover live changes. */
+export const IDLE_STEADY_INTERVAL_MS = 30_000
 /** Coalesce bursty multi-file writes without waiting half a second. */
 const WATCH_DEBOUNCE_MS = 200
-/** Cache process-list results so steady scans do not re-spawn every cycle. */
-const CLI_ALIVE_CACHE_MS = 3_000
+/** Cache process-list results across active steady scans and watch bursts without delaying idle fallback. */
+export const CLI_ALIVE_CACHE_MS = 15_000
+/** Cache filesystem-only CLI presence checks so uninstalled tools do not spawn process queries. */
+export const CLI_INSTALL_CACHE_MS = 60_000
 const CLI_ALIVE_TIMEOUT_MS = 1_000
 /** Allows for Windows PowerShell startup plus the CIM process-tree query. */
 const CLI_ALIVE_WINDOWS_TIMEOUT_MS = 3_000
 /** Reuse stable root/target descendant classifications between process scans. */
-const CLI_CLASSIFICATION_CACHE_MS = 45_000
+export const CLI_CLASSIFICATION_CACHE_MS = 5 * 60_000
 const GROK_BILLING_MSG = 'billing: fetched credits config'
 const CLAUDE_TRANSCRIPT_TAIL = 512 * 1024
 /** Claude transcript rows lack turn IDs, so start/duration matching stays deliberately tight. */
@@ -122,6 +129,26 @@ export interface CliProcessAliveOptions {
   platform?: NodeJS.Platform
   /** Process-list command seam used by unit tests. */
   runCommand?: (command: string, args: readonly string[]) => Promise<string>
+  /** Clock override used by cache-expiration tests. */
+  now?: () => number
+  /** Controls process-list caching; defaults to enabled unless `runCommand` is injected. */
+  useCache?: boolean
+  /** Re-queries when the cached result is `false`, preserving cached `true` hits. */
+  bypassNegativeCache?: boolean
+}
+
+/** Options for filesystem-only CLI presence detection in {@link isCliToolInstalled}. */
+export interface CliToolInstalledOptions {
+  /** CLI data directory (for example `~/.codex` or `~/.kimi-code`). */
+  cliHome: string
+  /** User home directory used for common Unix bin locations. */
+  userHome?: string
+  /** Environment variables checked for `*_CLI_PATH` and `PATH`. */
+  env?: NodeJS.ProcessEnv
+  /** Target operating system; defaults to the current platform. */
+  platform?: NodeJS.Platform
+  /** Injectable filesystem existence probe for unit tests. */
+  pathExists?: (path: string) => Promise<boolean>
 }
 
 /** One process-table row used to identify CodePulse-owned descendants. */
@@ -170,8 +197,12 @@ export interface SessionSyncOptions {
   now?: () => number
   /** 测试时可关闭文件监听 */
   disableWatch?: boolean
-  /** Creates a recursive filesystem watcher; tests may provide deterministic change events. */
-  watchFactory?: (root: string, onChange: () => void) => Pick<FSWatcher, 'on' | 'close'>
+  /** Creates a filesystem watcher; tests may provide deterministic change events. */
+  watchFactory?: (
+    root: string,
+    onChange: (eventType?: string, filename?: string | Buffer | null) => void,
+    options?: { recursive?: boolean },
+  ) => Pick<FSWatcher, 'on' | 'close'>
   /** 测试注入：排除 CodePulse 自有 PID 后是否仍有 Codex CLI 进程。 */
   codexProcessAlive?: (excludedProcessIds: () => Iterable<number>) => boolean | Promise<boolean>
   /** Returns CodePulse-owned Codex PIDs that liveness detection must ignore. */
@@ -203,6 +234,12 @@ export interface SessionSyncOptions {
   isPidAlive?: (pid: number) => boolean
   /** 测试/嵌入时可替换 realpath 解析器。 */
   workspacePathResolver?: Pick<WorkspacePathResolver, 'resolve'>
+  /** Fallback rescan interval while a visible task is active (defaults to {@link ACTIVE_STEADY_INTERVAL_MS}). */
+  activeSteadyIntervalMs?: number
+  /** Fallback rescan interval when no visible task is active (defaults to {@link IDLE_STEADY_INTERVAL_MS}). */
+  idleSteadyIntervalMs?: number
+  /** Optional seam overriding local CLI installation detection for Codex/Kimi liveness guards. */
+  isCliInstalled?: (kind: 'codex' | 'kimi') => boolean | Promise<boolean>
 }
 
 /** A CLI source that can be scanned independently after a filesystem change. */
@@ -216,6 +253,34 @@ const ALL_SYNC_SOURCES: readonly SessionSyncSource[] = [
   'kimi',
   'opencode',
 ]
+
+/**
+ * Filters filesystem watcher notifications so SQLite sidecars (`-shm`, `-wal`,
+ * `-journal`) and unrelated OpenCode data files never trigger self-loop rescans.
+ *
+ * @param source CLI source owning the watched path.
+ * @param filename Optional relative path reported by `fs.watch`.
+ * @returns `true` when the change should schedule a debounced source scan.
+ */
+export function shouldTriggerWatchSync(
+  source: SessionSyncSource,
+  filename?: string | Buffer | null,
+): boolean {
+  if (filename == null) return true
+  const raw = (typeof filename === 'string' ? filename : filename.toString('utf8'))
+    .replace(/\\/g, '/')
+    .replace(/^\.\//, '')
+    .trim()
+    .toLowerCase()
+  if (!raw) return true
+  if (source === 'opencode') {
+    return raw === 'opencode.db'
+  }
+  if (raw.endsWith('-shm') || raw.endsWith('-wal') || raw.endsWith('-journal')) {
+    return false
+  }
+  return true
+}
 
 /** Hydrates live CLI sessions into StatusHub from disk while avoiding historical sessions. */
 export class SessionSyncService {
@@ -250,9 +315,36 @@ export class SessionSyncService {
   private readonly pidAlive: (pid: number) => boolean
   /** Canonicalizes aliases before dedupe keys and fingerprints are calculated. */
   private readonly workspacePaths: Pick<WorkspacePathResolver, 'resolve'>
+  private readonly activeSteadyIntervalMs: number
+  private readonly idleSteadyIntervalMs: number
+  private readonly customCliInstalled?: (kind: 'codex' | 'kimi') => boolean | Promise<boolean>
+  private readonly gateCodexByInstall: boolean
+  private readonly gateKimiByInstall: boolean
+  private readonly installedCache = new Map<'codex' | 'kimi', { value: boolean; at: number }>()
   private timers: NodeJS.Timeout[] = []
   private steady?: NodeJS.Timeout
+  private steadyDueAt?: number
+  private steadyInFlight?: Promise<void>
+  private lastSteadyScanAt?: number
+  private lastHubActive = false
   private watchDebounce?: NodeJS.Timeout
+  private readonly customOpencodeReader: boolean
+  private opencodeReadInFlight = false
+  private opencodeDbCache?: { revision: string; snapshots: OpencodeSessionSnapshot[] }
+  private readonly onHubStatus = (snapshot: StatusSnapshot): void => {
+    this.handleHubStatus(snapshot)
+  }
+  private readonly onHubEvent = (event: AgentEvent): void => {
+    this.handleHubEvent(event)
+  }
+  /**
+   * CLI families with a Hub runtime row, seeded from one snapshot and then kept
+   * current from Hub events so install rechecks never rebuild a full snapshot.
+   */
+  private hubCliKinds?: Set<'codex' | 'kimi'>
+  private readonly onHubCliKindEvent = (event: AgentEvent): void => {
+    if (event.source === 'codex' || event.source === 'kimi') this.hubCliKinds?.add(event.source)
+  }
   private watchers: Array<Pick<FSWatcher, 'on' | 'close'>> = []
   /** Sources touched by fs.watch since the last debounced, source-scoped watch scan. */
   private dirtySources = new Set<SessionSyncSource>()
@@ -315,15 +407,36 @@ export class SessionSyncService {
     this.now = options.now ?? Date.now
     this.disableWatch = options.disableWatch ?? false
     this.watchFactory =
-      options.watchFactory ?? ((root, onChange) => watch(root, { recursive: true }, onChange))
+      options.watchFactory ??
+      ((root, onChange, watchOptions) =>
+        watch(root, { recursive: watchOptions?.recursive ?? true }, (eventType, filename) =>
+          onChange(eventType, filename),
+        ))
     this.excludedCodexProcessIds = options.excludedCodexProcessIds ?? (() => [])
+    this.activeSteadyIntervalMs = Math.max(
+      1,
+      options.activeSteadyIntervalMs ?? ACTIVE_STEADY_INTERVAL_MS,
+    )
+    this.idleSteadyIntervalMs = Math.max(
+      this.activeSteadyIntervalMs,
+      options.idleSteadyIntervalMs ?? IDLE_STEADY_INTERVAL_MS,
+    )
+    this.customCliInstalled = options.isCliInstalled
+    this.gateCodexByInstall = Boolean(options.isCliInstalled) || !options.codexProcessAlive
+    this.gateKimiByInstall = Boolean(options.isCliInstalled) || !options.kimiProcessAlive
     this.codexProcessAlive =
       options.codexProcessAlive ??
       ((excludedProcessIds) =>
         isCliProcessAlive('codex', {
           excludedProcessIds,
+          now: () => this.now(),
         }))
-    this.kimiProcessAlive = options.kimiProcessAlive ?? (() => isCliProcessAlive('kimi'))
+    this.kimiProcessAlive =
+      options.kimiProcessAlive ??
+      (() =>
+        isCliProcessAlive('kimi', {
+          now: () => this.now(),
+        }))
     this.kimiQuotaResolver =
       options.kimiQuotaResolver ??
       (() =>
@@ -341,6 +454,7 @@ export class SessionSyncService {
           now: () => this.now(),
           timeoutMs: 1_200,
         }))
+    this.customOpencodeReader = Boolean(options.opencodeSessionReader)
     this.opencodeSessionReader =
       options.opencodeSessionReader ?? ((opencodeHome) => readOpencodeSessions(opencodeHome))
     const mimoCookieProvider = options.mimoCookieProvider
@@ -381,6 +495,10 @@ export class SessionSyncService {
   */
   start(): Promise<void> {
     this.stopped = false
+    this.lastHubActive = this.hasActiveSessions()
+    this.lastSteadyScanAt = this.now()
+    this.hub.on('status', this.onHubStatus)
+    this.hub.on('event', this.onHubEvent)
     void this.syncOnce('boot').finally(() => {
       if (!this.firstSyncDone) {
         this.firstSyncDone = true
@@ -397,10 +515,7 @@ export class SessionSyncService {
       this.timers.push(t)
     }
 
-    this.steady = setInterval(() => {
-      void this.syncOnce('steady')
-    }, STEADY_INTERVAL_MS)
-    this.steady.unref?.()
+    this.scheduleSteadyScan()
 
     if (!this.disableWatch) this.startWatchers()
     return this.firstSync
@@ -415,13 +530,28 @@ export class SessionSyncService {
     return this.firstSync
   }
 
+  /** Resolves once any in-flight scan and its steady-timer rescheduling settle. */
+  async whenIdle(): Promise<void> {
+    while (!this.stopped && (this.activeSync || this.steadyInFlight)) {
+      if (this.activeSync) await this.waitForGenerationOrStop(this.activeSync)
+      if (this.steadyInFlight) await this.steadyInFlight
+      await Promise.resolve()
+    }
+  }
+
   /** Stops scheduling new scans and releases every caller waiting for scan work. */
   stop(): void {
     this.stopped = true
+    this.hub.off('status', this.onHubStatus)
+    this.hub.off('event', this.onHubEvent)
+    this.hub.off('event', this.onHubCliKindEvent)
+    this.hubCliKinds = undefined
     for (const t of this.timers) clearTimeout(t)
     this.timers = []
-    if (this.steady) clearInterval(this.steady)
+    if (this.steady) clearTimeout(this.steady)
     this.steady = undefined
+    this.steadyDueAt = undefined
+    this.steadyInFlight = undefined
     if (this.watchDebounce) clearTimeout(this.watchDebounce)
     this.watchDebounce = undefined
     for (const w of this.watchers) {
@@ -471,7 +601,120 @@ export class SessionSyncService {
 
    */
   async syncNow(sources: readonly SessionSyncSource[] = ALL_SYNC_SOURCES): Promise<void> {
+    for (const source of sources) {
+      if (source === 'codex' || source === 'kimi') {
+        this.invalidateNegativePresence(source)
+      }
+    }
     await this.syncOnce('manual', sources)
+  }
+
+  /** Returns whether any visible session in StatusHub is running or awaiting user input. */
+  private hasActiveSessions(snapshot: StatusSnapshot = this.hub.snapshot()): boolean {
+    return snapshot.agents.some((agent) => !agent.taskHidden && isActiveState(agent.state))
+  }
+
+  /** Selects the faster fallback cadence during active work and slower cadence when idle. */
+  private currentSteadyIntervalMs(): number {
+    return this.hasActiveSessions() ? this.activeSteadyIntervalMs : this.idleSteadyIntervalMs
+  }
+
+  /** Schedules the next single-shot steady fallback rescan without overlapping active scans. */
+  private scheduleSteadyScan(delayMs = this.currentSteadyIntervalMs()): void {
+    if (this.stopped) return
+    if (this.steady) clearTimeout(this.steady)
+    const boundedDelay = Math.max(0, delayMs)
+    this.steadyDueAt = this.now() + boundedDelay
+    this.steady = setTimeout(() => {
+      this.steady = undefined
+      this.steadyDueAt = undefined
+      if (this.stopped) return
+      this.lastSteadyScanAt = this.now()
+      const run = this.syncOnce('steady').finally(() => {
+        if (this.steadyInFlight === run) this.steadyInFlight = undefined
+        this.scheduleSteadyScan()
+      })
+      this.steadyInFlight = run
+    }, boundedDelay)
+    this.steady.unref?.()
+  }
+
+  /** Adapts the pending steady timer immediately when Hub transitions between idle and active. */
+  private handleHubStatus(snapshot: StatusSnapshot): void {
+    if (this.stopped) return
+    const active = this.hasActiveSessions(snapshot)
+    if (active === this.lastHubActive) return
+    this.lastHubActive = active
+    if (!this.steady || this.steadyDueAt === undefined) return
+
+    const now = this.now()
+    if (active) {
+      if (this.steadyDueAt - now > this.activeSteadyIntervalMs) {
+        this.scheduleSteadyScan(this.activeSteadyIntervalMs)
+      }
+      return
+    }
+
+    const base = this.lastSteadyScanAt ?? now
+    const targetDelay = Math.max(
+      this.activeSteadyIntervalMs,
+      this.idleSteadyIntervalMs - Math.max(0, now - base),
+    )
+    this.scheduleSteadyScan(targetDelay)
+  }
+
+  /** Clears negative presence caches when a live hook event arrives for Codex or Kimi. */
+  private handleHubEvent(event: AgentEvent): void {
+    if (this.stopped || event.internal?.sessionSync || event.internal?.quotaRefresh) return
+    if (event.source === 'codex' || event.source === 'kimi') {
+      this.invalidateNegativePresence(event.source)
+    }
+  }
+
+  /** Drops cached `false` install/liveness entries so fresh CLI launches are noticed immediately. */
+  private invalidateNegativePresence(kind: 'codex' | 'kimi'): void {
+    const cachedInstall = this.installedCache.get(kind)
+    if (cachedInstall && !cachedInstall.value) this.installedCache.delete(kind)
+    invalidateCliAliveNegativeCache(kind)
+  }
+
+  /** Checks whether a CLI is installed on this host (cached via filesystem probes, no subprocesses). */
+  private async isCliInstalled(kind: 'codex' | 'kimi'): Promise<boolean> {
+    const now = this.now()
+    const cached = this.installedCache.get(kind)
+    if (cached && now - cached.at < CLI_INSTALL_CACHE_MS) return cached.value
+
+    if (this.hubHasCliKind(kind)) {
+      this.installedCache.set(kind, { value: true, at: now })
+      return true
+    }
+
+    const installed = this.customCliInstalled
+      ? await this.customCliInstalled(kind)
+      : await isCliToolInstalled(kind, {
+          cliHome: kind === 'codex' ? this.codexHome : this.kimiHome,
+          userHome: this.userHome,
+        })
+    this.installedCache.set(kind, { value: installed, at: now })
+    return installed
+  }
+
+  /**
+   * Reports whether Hub has ever held a runtime row for this CLI family since
+   * tracking began. The first call reads one snapshot; later calls (including
+   * rechecks after negative-cache invalidation) use event-maintained state.
+   */
+  private hubHasCliKind(kind: 'codex' | 'kimi'): boolean {
+    if (!this.hubCliKinds) {
+      const kinds = new Set<'codex' | 'kimi'>()
+      for (const agent of this.hub.snapshot().agents) {
+        if (agent.agentType === 'codex' || agent.agentType === 'kimi') kinds.add(agent.agentType)
+      }
+      if (this.stopped) return kinds.has(kind)
+      this.hubCliKinds = kinds
+      this.hub.on('event', this.onHubCliKindEvent)
+    }
+    return this.hubCliKinds.has(kind)
   }
 
   /**
@@ -482,19 +725,25 @@ export class SessionSyncService {
 
    */
   private startWatchers(): void {
-    const roots: Array<{ root: string; source: SessionSyncSource }> = [
-      { root: join(this.codexHome, 'sessions'), source: 'codex' },
-      { root: join(this.grokHome, 'sessions'), source: 'grok' },
-      { root: join(this.grokHome, 'active_sessions.json'), source: 'grok' },
-      { root: join(this.grokHome, 'logs'), source: 'grok' },
-      { root: join(this.kimiHome, 'sessions'), source: 'kimi' },
-      { root: join(this.kimiHome, 'session_index.jsonl'), source: 'kimi' },
-      { root: join(this.claudeHome, 'sessions'), source: 'claude_code' },
-      { root: join(this.claudeHome, 'projects'), source: 'claude_code' },
+    const roots: Array<{ root: string; source: SessionSyncSource; recursive: boolean }> = [
+      { root: join(this.codexHome, 'sessions'), source: 'codex', recursive: true },
+      { root: join(this.grokHome, 'sessions'), source: 'grok', recursive: true },
+      { root: join(this.grokHome, 'active_sessions.json'), source: 'grok', recursive: false },
+      { root: join(this.grokHome, 'logs'), source: 'grok', recursive: true },
+      { root: join(this.kimiHome, 'sessions'), source: 'kimi', recursive: true },
+      { root: join(this.kimiHome, 'session_index.jsonl'), source: 'kimi', recursive: false },
+      { root: join(this.claudeHome, 'sessions'), source: 'claude_code', recursive: true },
+      { root: join(this.claudeHome, 'projects'), source: 'claude_code', recursive: true },
+      // opencode.db lives directly in opencodeHome; avoid watching logs/storage subtrees.
+      { root: this.opencodeHome, source: 'opencode', recursive: false },
     ]
-    for (const { root, source } of roots) {
+    for (const { root, source, recursive } of roots) {
       try {
-        const w = this.watchFactory(root, () => this.scheduleWatchSync(source))
+        const w = this.watchFactory(
+          root,
+          (_eventType, filename) => this.handleWatchEvent(source, filename),
+          { recursive },
+        )
         w.on('error', () => {
           // Directory may not exist yet; ignore.
         })
@@ -503,6 +752,13 @@ export class SessionSyncService {
         // Missing path — polling still covers it.
       }
     }
+  }
+
+  private handleWatchEvent(source: SessionSyncSource, filename?: string | Buffer | null): void {
+    if (this.stopped) return
+    if (!shouldTriggerWatchSync(source, filename)) return
+    if (source === 'opencode' && filename == null && this.opencodeReadInFlight) return
+    this.scheduleWatchSync(source)
   }
 
   /**
@@ -516,6 +772,9 @@ export class SessionSyncService {
    */
   private scheduleWatchSync(source: SessionSyncSource): void {
     if (this.stopped) return
+    if (source === 'codex' || source === 'kimi') {
+      this.invalidateNegativePresence(source)
+    }
     this.dirtySources.add(source)
     if (this.watchDebounce) return
     this.watchDebounce = setTimeout(() => {
@@ -680,6 +939,7 @@ export class SessionSyncService {
 
    */
   private async syncCodex(): Promise<number> {
+    if (this.gateCodexByInstall && !(await this.isCliInstalled('codex'))) return 0
     // No running Codex CLI → never resurrect historical projects from disk.
     if (!(await this.codexProcessAlive(this.excludedCodexProcessIds))) return 0
     const titles = await this.codexTitles.read()
@@ -1240,6 +1500,7 @@ export class SessionSyncService {
 
    */
   private async syncKimi(): Promise<number> {
+    if (this.gateKimiByInstall && !(await this.isCliInstalled('kimi'))) return 0
     if (!(await this.kimiProcessAlive())) return 0
 
     const now = this.now()
@@ -1343,7 +1604,7 @@ export class SessionSyncService {
     )
     let snapshots: OpencodeSessionSnapshot[] = []
     try {
-      snapshots = await this.opencodeSessionReader(this.opencodeHome)
+      snapshots = await this.readOpencodeSnapshots()
     } catch (err) {
       // Missing or unreadable database simply means nothing to hydrate yet.
       console.warn('[codepulse] opencode session read failed', err)
@@ -1402,6 +1663,50 @@ export class SessionSyncService {
       firstOpencode ? { sessionId: firstOpencode.sessionId, cwd: firstOpencode.cwd } : undefined,
     )
     return count === 0 && publishedQuota ? 1 : count
+  }
+
+  /**
+   * Reads OpenCode sessions while skipping redundant SQLite opens when neither
+   * `opencode.db` nor its `-wal` journal changed since the previous scan.
+   */
+  private async readOpencodeSnapshots(): Promise<OpencodeSessionSnapshot[]> {
+    if (this.customOpencodeReader) {
+      this.opencodeReadInFlight = true
+      try {
+        return await this.opencodeSessionReader(this.opencodeHome)
+      } finally {
+        this.opencodeReadInFlight = false
+      }
+    }
+    const dbPath = join(this.opencodeHome, 'opencode.db')
+    const dbStat = await stat(dbPath).catch(() => undefined)
+    if (!dbStat?.isFile()) {
+      this.opencodeDbCache = undefined
+      return []
+    }
+    const walStat = await stat(`${dbPath}-wal`).catch(() => undefined)
+    const revision = `${dbStat.size}:${dbStat.mtimeMs}:${dbStat.ctimeMs}|${
+      walStat?.isFile() ? `${walStat.size}:${walStat.mtimeMs}:${walStat.ctimeMs}` : 'none'
+    }`
+    const newestMtimeMs = Math.max(dbStat.mtimeMs, walStat?.isFile() ? walStat.mtimeMs : 0)
+    if (
+      this.opencodeDbCache &&
+      this.opencodeDbCache.revision === revision &&
+      Date.now() - newestMtimeMs > 50
+    ) {
+      return this.opencodeDbCache.snapshots.map((snapshot) => ({ ...snapshot }))
+    }
+    this.opencodeReadInFlight = true
+    try {
+      const snapshots = await this.opencodeSessionReader(this.opencodeHome)
+      this.opencodeDbCache = {
+        revision,
+        snapshots: snapshots.map((snapshot) => ({ ...snapshot })),
+      }
+      return snapshots
+    } finally {
+      this.opencodeReadInFlight = false
+    }
   }
 
   /**
@@ -3509,7 +3814,100 @@ function isPidAlive(pid: number): boolean {
 }
 
 const cliAliveCache = new Map<string, { value: boolean; at: number }>()
+const cliAliveInFlight = new Map<string, Promise<boolean>>()
 const cliClassificationCache = new Map<string, { value: boolean; at: number }>()
+
+/**
+ * Clears cached negative (`false`) liveness entries for a CLI so fresh disk or
+ * hook activity triggers an immediate process check instead of waiting for TTL.
+ *
+ * @param kind Optional CLI family to invalidate; omit to clear all negative entries.
+ */
+export function invalidateCliAliveNegativeCache(kind?: 'codex' | 'grok' | 'kimi'): void {
+  for (const [key, entry] of cliAliveCache) {
+    if (entry.value) continue
+    if (!kind || key.split('\0')[1] === kind) {
+      cliAliveCache.delete(key)
+    }
+  }
+}
+
+/**
+ * Checks whether a CLI appears installed on this machine using filesystem
+ * metadata only (never spawns subprocesses).
+ *
+ * Returns `true` when an explicit `*_CLI_PATH` override is set, the CLI's home
+ * directory exists, or an executable is present on `PATH` / standard bin dirs.
+ *
+ * @param kind CLI family to check.
+ * @param options CLI home, environment, platform, and test seams.
+ * @returns Whether the CLI appears to be installed locally.
+ */
+export async function isCliToolInstalled(
+  kind: 'codex' | 'kimi',
+  options: CliToolInstalledOptions,
+): Promise<boolean> {
+  const env = options.env ?? process.env
+  const platform = options.platform ?? process.platform
+  const exists = options.pathExists ?? fsPathExists
+  const envVar = kind === 'codex' ? 'CODEX_CLI_PATH' : 'KIMI_CLI_PATH'
+  if (readEnvCaseInsensitive(env, envVar)?.trim()) return true
+  if (await exists(options.cliHome)) return true
+
+  if (platform === 'win32') {
+    if (kind === 'kimi' && (await exists(win32Path.join(options.cliHome, 'bin', 'kimi.exe')))) {
+      return true
+    }
+    const pathValue = readEnvCaseInsensitive(env, 'PATH') ?? ''
+    const dirs = pathValue
+      .split(';')
+      .map((part) => part.trim().replace(/^"+|"+$/g, ''))
+      .filter(Boolean)
+    const names = [`${kind}.exe`, `${kind}.cmd`, `${kind}.bat`, kind]
+    for (const dir of dirs) {
+      for (const name of names) {
+        if (await exists(win32Path.join(dir, name))) return true
+      }
+    }
+    return false
+  }
+
+  const userHome = options.userHome ?? homedir()
+  if (kind === 'kimi' && (await exists(posixPath.join(options.cliHome, 'bin', 'kimi')))) {
+    return true
+  }
+  const dirs = await commonBinDirectories(userHome, env, platform)
+  for (const dir of dirs) {
+    if (await exists(posixPath.join(dir, kind))) return true
+  }
+  return false
+}
+
+async function fsPathExists(filePath: string): Promise<boolean> {
+  try {
+    await access(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
+function readEnvCaseInsensitive(env: NodeJS.ProcessEnv, name: string): string | undefined {
+  if (env[name] !== undefined) return env[name]
+  const lower = name.toLowerCase()
+  for (const [key, value] of Object.entries(env)) {
+    if (key.toLowerCase() === lower) return value
+  }
+  return undefined
+}
+
+function cliAliveCacheKey(
+  platform: NodeJS.Platform,
+  kind: 'codex' | 'grok' | 'kimi',
+  excludedProcessIds: ReadonlySet<number>,
+): string {
+  return `${platform}\0${kind}\0${[...excludedProcessIds].sort((a, b) => a - b).join(',')}`
+}
 
 /**
  * Stores one exact process-tree classification and removes expired alternatives.
@@ -3558,28 +3956,55 @@ export async function isCliProcessAlive(
   const excludedProcessIds = new Set(
     [...readExcludedProcessIds()].filter((pid) => Number.isInteger(pid) && pid > 0),
   )
-  const cacheKey = `${platform}\0${kind}\0${[...excludedProcessIds]
-    .sort((a, b) => a - b)
-    .join(',')}`
-  const now = Date.now()
-  const cached = options.runCommand ? undefined : cliAliveCache.get(cacheKey)
-  if (cached && now - cached.at < CLI_ALIVE_CACHE_MS) return cached.value
-
-  let value = true
-  try {
-    value = await isPlatformCliProcessAlive(
-      kind,
-      platform,
-      readExcludedProcessIds,
-      excludedProcessIds,
-      options.runCommand,
-    )
-  } catch {
-    // If detection fails, fall through to mtime / active_sessions heuristics.
-    value = true
+  const cacheKey = cliAliveCacheKey(platform, kind, excludedProcessIds)
+  const readNow = options.now ?? Date.now
+  const now = readNow()
+  const useCache = options.useCache ?? !options.runCommand
+  const cached = useCache ? cliAliveCache.get(cacheKey) : undefined
+  if (
+    cached &&
+    now - cached.at < CLI_ALIVE_CACHE_MS &&
+    !(options.bypassNegativeCache && !cached.value)
+  ) {
+    return cached.value
   }
-  if (!options.runCommand) cliAliveCache.set(cacheKey, { value, at: now })
-  return value
+
+  if (useCache) {
+    const existing = cliAliveInFlight.get(cacheKey)
+    if (existing) return existing
+  }
+
+  const query = (async (): Promise<boolean> => {
+    let value = true
+    try {
+      value = await isPlatformCliProcessAlive(
+        kind,
+        platform,
+        readExcludedProcessIds,
+        excludedProcessIds,
+        readNow,
+        options.runCommand,
+      )
+    } catch {
+      // If detection fails, fall through to mtime / active_sessions heuristics.
+      value = true
+    }
+    if (useCache) {
+      const finalKey = cliAliveCacheKey(platform, kind, excludedProcessIds)
+      cliAliveCache.set(finalKey, { value, at: readNow() })
+    }
+    return value
+  })()
+
+  if (!useCache) return query
+  cliAliveInFlight.set(cacheKey, query)
+  try {
+    return await query
+  } finally {
+    if (cliAliveInFlight.get(cacheKey) === query) {
+      cliAliveInFlight.delete(cacheKey)
+    }
+  }
 }
 
 /**
@@ -3594,6 +4019,7 @@ export async function isCliProcessAlive(
  * @param platform Target operating system.
  * @param readExcludedProcessIds Live reader for CodePulse-owned root PIDs.
  * @param excludedProcessIds Roots already observed before the image query.
+ * @param readNow Clock function for classification cache timestamps.
  * @param runCommand Optional process-list command seam used by tests.
  * @returns Whether a target process outside every excluded tree is running.
 
@@ -3603,6 +4029,7 @@ async function isPlatformCliProcessAlive(
   platform: NodeJS.Platform,
   readExcludedProcessIds: () => Iterable<number>,
   excludedProcessIds: Set<number>,
+  readNow: () => number,
   runCommand?: (command: string, args: readonly string[]) => Promise<string>,
 ): Promise<boolean> {
   const image = `${kind}.exe`
@@ -3629,7 +4056,7 @@ async function isPlatformCliProcessAlive(
   const rootsKey = [...excludedProcessIds].sort((a, b) => a - b).join(',')
   const targetsKey = [...targetProcessIds].sort((a, b) => a - b).join(',')
   const classificationKey = `${platform}\0${kind}\0${rootsKey}\0${targetsKey}`
-  const now = Date.now()
+  const now = readNow()
   const cached = cliClassificationCache.get(classificationKey)
   if (cached && now - cached.at < CLI_CLASSIFICATION_CACHE_MS) return cached.value
 

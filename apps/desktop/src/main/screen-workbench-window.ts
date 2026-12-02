@@ -6,8 +6,17 @@ import { alwaysOnTopLevel, scheduledWindowTheme, windowChromePalette } from './w
 export class ScreenWorkbenchWindow {
   private window: BrowserWindow | null = null
   constructor(
-    private paths: { preload: string; renderer: string; icon: string; devUrl?: string },
+    private paths: {
+      preload: string
+      renderer: string
+      icon: string
+      devUrl?: string
+      onOpenChanged?: (open: boolean) => void
+    },
   ) {}
+  isOpen(): boolean {
+    return Boolean(this.window && !this.window.isDestroyed())
+  }
   owns(id: number): boolean {
     return Boolean(this.window && !this.window.isDestroyed() && this.window.webContents.id === id)
   }
@@ -62,6 +71,7 @@ export class ScreenWorkbenchWindow {
       },
     })
     this.window = window
+    this.paths.onOpenChanged?.(true)
     window.on('page-title-updated', (event) => event.preventDefault())
     window.webContents.on('before-input-event', (event, input) => {
       if (input.type === 'keyDown' && input.key === 'Escape' && window.isFullScreen()) {
@@ -72,6 +82,7 @@ export class ScreenWorkbenchWindow {
     window.once('ready-to-show', () => window.show())
     window.on('closed', () => {
       this.window = null
+      this.paths.onOpenChanged?.(false)
     })
     const changed = () => this.broadcast('codepulse:workbench-window', this.state())
     window.on('enter-full-screen', changed)

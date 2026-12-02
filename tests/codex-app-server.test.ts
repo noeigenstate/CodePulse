@@ -9,6 +9,8 @@ import {
   createCodexAccountScope,
   normalizeCodexRateLimitsResponse,
   resolveCodexAppServerCommand,
+  resolveWindowsCodexExecutable,
+  resolveWindowsCodexLaunch,
   type CodexAppServerChild,
   type CodexAppServerQuotaSnapshot,
 } from '../packages/local-server/src/codex-app-server.js'
@@ -325,6 +327,200 @@ test('resolveCodexAppServerCommand uses trusted Windows shells and CODEX_CLI_PAT
       ),
     /Unsafe Windows Codex shim path/,
   )
+})
+
+test('resolveWindowsCodexExecutable prefers direct codex.exe and resolves npm shim binaries safely', async () => {
+  const hoistedExe =
+    'D:\\nodejs22\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\codex\\codex.exe'
+  const npmShim =
+    '@ECHO off\r\nendLocal & "%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n'
+  const npmFiles = new Set(['D:\\nodejs22\\codex.cmd', hoistedExe])
+
+  assert.equal(
+    await resolveWindowsCodexExecutable({
+      env: { PATH: 'D:\\nodejs22;C:\\Windows\\System32' },
+      arch: 'x64',
+      isFile: async (filePath) => npmFiles.has(filePath),
+      readText: async () => npmShim,
+      resolvePackageDir: () => undefined,
+      realPath: async (filePath) => filePath,
+    }),
+    hoistedExe,
+  )
+
+  // Direct codex.exe on PATH wins immediately.
+  const directExe = 'C:\\scoop\\shims\\codex.exe'
+  assert.equal(
+    await resolveWindowsCodexExecutable({
+      env: { PATH: 'C:\\scoop\\shims;D:\\nodejs22' },
+      arch: 'x64',
+      isFile: async (filePath) => filePath === directExe || npmFiles.has(filePath),
+      readText: async () => npmShim,
+      resolvePackageDir: () => undefined,
+      realPath: async (filePath) => filePath,
+    }),
+    directExe,
+  )
+
+  // Supports @openai/codex 0.172.0+ vendor/<triple>/bin/codex.exe layout and injects npm wrapper env vars.
+  const binLayoutExe =
+    'D:\\nodejs22\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
+  const binLayoutFiles = new Set(['D:\\nodejs22\\codex.cmd', binLayoutExe])
+  assert.deepEqual(
+    await resolveWindowsCodexLaunch({
+      env: { PATH: 'D:\\nodejs22;C:\\Windows\\System32' },
+      arch: 'x64',
+      isFile: async (filePath) => binLayoutFiles.has(filePath),
+      readText: async () => npmShim,
+      resolvePackageDir: () => undefined,
+      realPath: async (filePath) => filePath,
+    }),
+    {
+      executable: binLayoutExe,
+      env: {
+        CODEX_MANAGED_BY_NPM: '1',
+        CODEX_MANAGED_PACKAGE_ROOT: 'D:\\nodejs22\\node_modules\\@openai\\codex',
+      },
+    },
+  )
+
+  // Legacy vendor/<triple>/codex/codex.exe layout also receives the npm wrapper env vars.
+  assert.deepEqual(
+    await resolveWindowsCodexLaunch({
+      env: { PATH: 'D:\\nodejs22;C:\\Windows\\System32' },
+      arch: 'x64',
+      isFile: async (filePath) => npmFiles.has(filePath),
+      readText: async () => npmShim,
+      resolvePackageDir: () => undefined,
+      realPath: async (filePath) => filePath,
+    }),
+    {
+      executable: hoistedExe,
+      env: {
+        CODEX_MANAGED_BY_NPM: '1',
+        CODEX_MANAGED_PACKAGE_ROOT: 'D:\\nodejs22\\node_modules\\@openai\\codex',
+      },
+    },
+  )
+
+  // Standalone codex.exe on PATH does not receive npm wrapper env vars.
+  assert.deepEqual(
+    await resolveWindowsCodexLaunch({
+      env: { PATH: 'C:\\scoop\\shims;D:\\nodejs22' },
+      arch: 'x64',
+      isFile: async (filePath) => filePath === directExe || binLayoutFiles.has(filePath),
+      readText: async () => npmShim,
+      resolvePackageDir: () => undefined,
+      realPath: async (filePath) => filePath,
+    }),
+    { executable: directExe },
+  )
+
+  // If the first codex.cmd on PATH cannot be resolved, stop and fall back instead of picking an older PATH entry.
+  assert.equal(
+    await resolveWindowsCodexExecutable({
+      env: { PATH: 'C:\\volta\\bin;C:\\old-codex' },
+      arch: 'x64',
+      isFile: async (filePath) =>
+        filePath === 'C:\\volta\\bin\\codex.cmd' || filePath === 'C:\\old-codex\\codex.exe',
+      readText: async () => '@ECHO off\r\nvolta-shim.exe codex %*\r\n',
+      resolvePackageDir: () => undefined,
+      realPath: async (filePath) => filePath,
+    }),
+    undefined,
+  )
+})
+
+test('CodexAppServerQuotaService launches Windows codex.exe directly and falls back to codex.cmd on failure', async () => {
+  const directExe =
+    'D:\\nodejs22\\node_modules\\@openai\\codex-win32-x64\\vendor\\x86_64-pc-windows-msvc\\bin\\codex.exe'
+  const managedRoot = 'D:\\nodejs22\\node_modules\\@openai\\codex'
+  const server = new FakeCodexAppServer([15, 15, 15])
+  const spawned: Array<{
+    command: string
+    args: readonly string[]
+    windowsVerbatimArguments?: boolean
+    managedByNpm?: string
+    managedPackageRoot?: string
+  }> = []
+
+  const directService = new CodexAppServerQuotaService({
+    onSnapshot: () => undefined,
+    platform: 'win32',
+    env: { SystemRoot: 'C:\\Windows', PATH: 'D:\\nodejs22' },
+    windowsCodexExecutableResolver: async () => ({
+      executable: directExe,
+      env: {
+        CODEX_MANAGED_BY_NPM: '1',
+        CODEX_MANAGED_PACKAGE_ROOT: managedRoot,
+      },
+    }),
+    spawnProcess: (command, args, options) => {
+      spawned.push({
+        command,
+        args,
+        windowsVerbatimArguments: options.windowsVerbatimArguments,
+        managedByNpm: options.env.CODEX_MANAGED_BY_NPM,
+        managedPackageRoot: options.env.CODEX_MANAGED_PACKAGE_ROOT,
+      })
+      return server.spawn()
+    },
+    burstDelaysMs: [0],
+    pollIntervalMs: 0,
+    requestTimeoutMs: 100,
+  })
+
+  await directService.start()
+  directService.stop()
+  assert.deepEqual(spawned, [
+    {
+      command: directExe,
+      args: ['app-server', '--stdio'],
+      windowsVerbatimArguments: false,
+      managedByNpm: '1',
+      managedPackageRoot: managedRoot,
+    },
+  ])
+
+  // If direct codex.exe fails before initialize, automatically fall back to codex.cmd without direct-only env overrides.
+  const fallbackServer = new FakeCodexAppServer([20])
+  const fallbackSpawns: Array<{ command: string; managedByNpm?: string }> = []
+  let attempt = 0
+  const fallbackService = new CodexAppServerQuotaService({
+    onSnapshot: () => undefined,
+    platform: 'win32',
+    env: {
+      SystemRoot: 'C:\\Windows',
+      PATH: 'D:\\nodejs22',
+      CODEX_MANAGED_BY_NPM: undefined,
+      CODEX_MANAGED_PACKAGE_ROOT: undefined,
+    },
+    windowsCodexExecutableResolver: async () => ({
+      executable: directExe,
+      env: {
+        CODEX_MANAGED_BY_NPM: '1',
+        CODEX_MANAGED_PACKAGE_ROOT: managedRoot,
+      },
+    }),
+    spawnProcess: (command, _args, options) => {
+      attempt += 1
+      fallbackSpawns.push({ command, managedByNpm: options.env.CODEX_MANAGED_BY_NPM })
+      if (attempt === 1) {
+        throw new Error('simulated spawn failure')
+      }
+      return fallbackServer.spawn()
+    },
+    burstDelaysMs: [0],
+    pollIntervalMs: 0,
+    requestTimeoutMs: 100,
+  })
+
+  await fallbackService.start()
+  fallbackService.stop()
+  assert.deepEqual(fallbackSpawns, [
+    { command: directExe, managedByNpm: '1' },
+    { command: 'C:\\Windows\\System32\\cmd.exe', managedByNpm: undefined },
+  ])
 })
 
 test('service emits each burst read immediately and returns the newest result', async () => {
@@ -1380,13 +1576,24 @@ test('service reports account scope even when quota is temporarily unavailable',
   assert.equal(snapshots.length, 0)
 })
 
-test('service resolves a failed start and reconnects in the background', async () => {
+test('service resolves a failed start and reconnects in the background', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
   const healthy = new FakeCodexAppServer([38])
   const silent = createSilentChild()
+  const initializeSent = new Promise<void>((resolve) => {
+    ;(silent.stdin as PassThrough).once('data', () => resolve())
+  })
   const snapshots: CodexAppServerQuotaSnapshot[] = []
+  let resolveSnapshot!: () => void
+  const gotSnapshot = new Promise<void>((resolve) => {
+    resolveSnapshot = resolve
+  })
   let spawns = 0
   const service = new CodexAppServerQuotaService({
-    onSnapshot: (snapshot) => snapshots.push(snapshot),
+    onSnapshot: (snapshot) => {
+      snapshots.push(snapshot)
+      resolveSnapshot()
+    },
     spawnProcess: () => {
       spawns += 1
       return spawns === 1 ? silent : healthy.spawn()
@@ -1396,14 +1603,27 @@ test('service resolves a failed start and reconnects in the background', async (
     requestTimeoutMs: 5,
     restartDelayMs: 1,
     platform: 'linux',
+    env: { CODEX_CLI_PATH: 'codex' },
+    credentialRevisionReader: async () => undefined,
   })
 
-  await withTestDeadline(service.start(), 100)
-  await waitUntil(() => snapshots.length > 0, 100)
-  service.stop()
+  try {
+    const startPromise = service.start()
+    await initializeSent
+    t.mock.timers.tick(5)
+    await startPromise
+    assert.equal(spawns, 1)
 
-  assert.equal(spawns, 2)
-  assert.equal(snapshots[0]?.token.rateLimits?.fiveHour?.usedPercent, 38)
+    // disconnect() resolves start() before performRefresh()'s catch schedules the reconnect timer.
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    t.mock.timers.tick(1)
+    await gotSnapshot
+    assert.equal(spawns, 2)
+    assert.equal(snapshots[0]?.token.rateLimits?.fiveHour?.usedPercent, 38)
+  } finally {
+    service.stop()
+    t.mock.timers.reset()
+  }
 })
 
 test('service discards a child whose initialize request is rejected', async () => {

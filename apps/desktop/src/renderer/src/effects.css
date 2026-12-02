@@ -463,3 +463,15 @@
     transition: none;
   }
 }
+
+/* Pause decorative compositor loops when the window is hidden or unfocused to cut idle GPU/CPU. */
+:root[data-window-hidden] *,
+:root[data-window-hidden] *::before,
+:root[data-window-hidden] *::after {
+  animation-play-state: paused !important;
+}
+
+:root[data-window-inactive][data-theme='dark'] .app-shell::after,
+:root[data-window-inactive] .brand-mark {
+  animation-play-state: paused !important;
+}

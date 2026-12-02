@@ -18,6 +18,7 @@ import {
 } from '@codepulse/shared'
 import { createDevicePlaneRenderer, planesToRgba } from '../device-preview/renderer.mjs'
 import manifest from '../device-preview/manifest.json'
+import './device-display.css'
 
 let renderer: ReturnType<typeof createDevicePlaneRenderer> | undefined
 function loadRenderer(): ReturnType<typeof createDevicePlaneRenderer> {

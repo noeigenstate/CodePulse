@@ -1,6 +1,7 @@
 import type { DeviceStatusV1 } from '@codepulse/shared'
 import { DeviceScreenPreview } from './DeviceScreenPreview.js'
 import { InfoTip } from './InfoTip.js'
+import './ambient-panel.css'
 
 export function PluginInkPreview({
   status,

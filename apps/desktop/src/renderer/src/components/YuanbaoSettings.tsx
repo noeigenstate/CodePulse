@@ -7,6 +7,7 @@ import type {
 } from '@codepulse/shared'
 import { InfoTip } from './InfoTip.js'
 import { syncAuthMode } from '../lib/yuanbaoStatus.js'
+import './ambient-panel.css'
 
 /**
  * 元宝搜索 key and connection settings. A key goes only from these password fields to the main

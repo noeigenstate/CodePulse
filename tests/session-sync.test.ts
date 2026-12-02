@@ -8,13 +8,19 @@ import { test } from 'node:test'
 import { StatusHub } from '@codepulse/core'
 import { TurnState } from '@codepulse/shared'
 import {
+  ACTIVE_STEADY_INTERVAL_MS,
+  CLI_ALIVE_CACHE_MS,
+  IDLE_STEADY_INTERVAL_MS,
+  invalidateCliAliveNegativeCache,
   isCliProcessAlive,
+  isCliToolInstalled,
   SessionSyncService,
   type CodexRolloutSnapshot,
 } from '@codepulse/local-server'
 import {
   CODEX_ROLLOUT_DISCOVERY_LIMITS,
   listLiveCodexRollouts,
+  shouldTriggerWatchSync,
   type CodexRolloutDiscoveryFs,
 } from '../packages/local-server/src/session-sync.js'
 
@@ -3534,6 +3540,338 @@ test('SessionSyncService ignores expired Grok billing logs without inventing a t
     assert.equal(account?.lastEventAt, 0)
   } finally {
     sync.stop()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('SessionSyncService backs off steady rescans when idle and speeds up when a task becomes active', async (t) => {
+  const home = await mkdtempJoin('codepulse-adaptive-steady-')
+  let now = 100_000
+  let codexScans = 0
+  const hub = new StatusHub({ sessionThrottleMs: 0 })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  const sync = new SessionSyncService({
+    hub,
+    userHome: home,
+    codexHome: join(home, 'no-codex'),
+    grokHome: join(home, 'no-grok'),
+    claudeHome: join(home, 'no-claude'),
+    kimiHome: join(home, 'no-kimi'),
+    opencodeHome: join(home, 'no-opencode'),
+    disableWatch: true,
+    now: () => now,
+    codexProcessAlive: () => {
+      codexScans += 1
+      return false
+    },
+    kimiProcessAlive: () => false,
+    claudeQuotaResolver: async () => undefined,
+    opencodeSessionReader: () => [],
+  })
+
+  try {
+    await sync.start()
+    await sync.whenIdle()
+    // Drain boot rescans (500ms, then 2000ms) separately so each settles before the next tick.
+    now += 500
+    t.mock.timers.tick(500)
+    await sync.whenIdle()
+    now += 1_500
+    t.mock.timers.tick(1_500)
+    await sync.whenIdle()
+    const afterBoot = codexScans
+
+    // While idle, 15s (much longer than old 3.5s) triggers zero steady scans.
+    now += 15_000
+    t.mock.timers.tick(15_000)
+    await sync.whenIdle()
+    assert.equal(codexScans, afterBoot, 'idle steady interval must stay backed off until 30s')
+
+    // Reaching IDLE_STEADY_INTERVAL_MS (30s total from start) runs one fallback scan.
+    const remainingToIdle = IDLE_STEADY_INTERVAL_MS - 17_000
+    now += remainingToIdle
+    t.mock.timers.tick(remainingToIdle)
+    await sync.whenIdle()
+    assert.equal(codexScans, afterBoot + 1, 'idle fallback scan must run at 30s')
+
+    // When a task starts, pending 30s idle timer shortens to ACTIVE_STEADY_INTERVAL_MS (5s).
+    hub.ingest({
+      id: 'active-start',
+      source: 'codex',
+      eventType: 'prompt_submit',
+      externalSessionId: 'sess-active-1',
+      workspacePath: 'E:/work/active',
+      timestamp: now,
+    })
+    now += ACTIVE_STEADY_INTERVAL_MS
+    t.mock.timers.tick(ACTIVE_STEADY_INTERVAL_MS)
+    await sync.whenIdle()
+    assert.equal(codexScans, afterBoot + 2, 'active work must keep fast steady fallback coverage')
+
+    // Completing the task returns steady polling to the idle cadence.
+    hub.ingest({
+      id: 'active-done',
+      source: 'codex',
+      eventType: 'turn_stop',
+      externalSessionId: 'sess-active-1',
+      workspacePath: 'E:/work/active',
+      timestamp: now,
+    })
+    now += ACTIVE_STEADY_INTERVAL_MS + 1_000
+    t.mock.timers.tick(ACTIVE_STEADY_INTERVAL_MS + 1_000)
+    await sync.whenIdle()
+    assert.equal(
+      codexScans,
+      afterBoot + 2,
+      'completing all active work must drop back to the idle cadence',
+    )
+  } finally {
+    sync.stop()
+    t.mock.timers.reset()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('isCliProcessAlive caches results for CLI_ALIVE_CACHE_MS and supports negative invalidation', async () => {
+  let clock = 500_000
+  let commandCalls = 0
+  let aliveNow = false
+  const excludedPid = 91_234
+
+  const check = () =>
+    isCliProcessAlive('codex', {
+      platform: 'win32',
+      excludedProcessIds: [excludedPid],
+      useCache: true,
+      now: () => clock,
+      runCommand: async (command) => {
+        commandCalls += 1
+        if (command === 'tasklist') {
+          return aliveNow
+            ? '"codex.exe","91235","Console","1","20,000 K"'
+            : 'INFO: No tasks are running'
+        }
+        return [
+          '"ProcessId","ParentProcessId","Name"',
+          `"${excludedPid}","100","codex.exe"`,
+          '"91235","200","codex.exe"',
+        ].join('\r\n')
+      },
+    })
+
+  assert.equal(await check(), false)
+  assert.equal(commandCalls, 1)
+
+  // Within CLI_ALIVE_CACHE_MS (15s), repeated calls hit the cache.
+  clock += CLI_ALIVE_CACHE_MS - 1_000
+  assert.equal(await check(), false)
+  assert.equal(commandCalls, 1)
+
+  // Negative invalidation lets a newly launched CLI be detected immediately.
+  aliveNow = true
+  invalidateCliAliveNegativeCache('codex')
+  assert.equal(await check(), true)
+  const callsAfterFreshDetect = commandCalls
+  assert.ok(callsAfterFreshDetect >= 2)
+
+  // Positive results stay cached even if negative invalidation runs.
+  invalidateCliAliveNegativeCache('codex')
+  clock += 5_000
+  assert.equal(await check(), true)
+  assert.equal(commandCalls, callsAfterFreshDetect)
+
+  // After CLI_ALIVE_CACHE_MS expires, the process list is queried again (reusing classification cache).
+  clock += CLI_ALIVE_CACHE_MS
+  assert.equal(await check(), true)
+  assert.equal(commandCalls, callsAfterFreshDetect + 1)
+})
+
+test('isCliToolInstalled and SessionSyncService skip liveness queries for uninstalled tools', async () => {
+  const existing = new Set(['C:\\tools\\codex.cmd'])
+  assert.equal(
+    await isCliToolInstalled('kimi', {
+      cliHome: 'C:\\Users\\demo\\.kimi-code',
+      platform: 'win32',
+      env: { PATH: 'C:\\tools;C:\\Windows\\System32' },
+      pathExists: async (candidate) => existing.has(candidate),
+    }),
+    false,
+  )
+  assert.equal(
+    await isCliToolInstalled('codex', {
+      cliHome: 'C:\\Users\\demo\\.codex',
+      platform: 'win32',
+      env: { PATH: 'C:\\tools;C:\\Windows\\System32' },
+      pathExists: async (candidate) => existing.has(candidate),
+    }),
+    true,
+  )
+
+  const home = await mkdtempJoin('codepulse-uninstalled-skip-')
+  let codexAliveCalls = 0
+  let kimiAliveCalls = 0
+  const sync = new SessionSyncService({
+    hub: new StatusHub({ sessionThrottleMs: 0 }),
+    userHome: home,
+    codexHome: join(home, 'no-codex'),
+    kimiHome: join(home, 'no-kimi'),
+    grokHome: join(home, 'no-grok'),
+    claudeHome: join(home, 'no-claude'),
+    disableWatch: true,
+    isCliInstalled: (kind) => kind === 'codex',
+    codexProcessAlive: () => {
+      codexAliveCalls += 1
+      return false
+    },
+    kimiProcessAlive: () => {
+      kimiAliveCalls += 1
+      return false
+    },
+  })
+
+  try {
+    await sync.syncNow(['codex', 'kimi'])
+    assert.equal(codexAliveCalls, 1)
+    assert.equal(kimiAliveCalls, 0, 'uninstalled Kimi must not trigger process liveness queries')
+  } finally {
+    sync.stop()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('manual rescans recheck an uninstalled CLI without full Hub snapshots', async (t) => {
+  // CI runners have no Kimi CLI: every manual rescan drops the cached negative
+  // install result, and the recheck must not rebuild a full Hub snapshot.
+  const home = await mkdtempJoin('codepulse-uninstalled-recheck-')
+  const hub = new StatusHub({ sessionThrottleMs: 0 })
+  let kimiAliveCalls = 0
+  const sync = new SessionSyncService({
+    hub,
+    userHome: home,
+    codexHome: join(home, 'no-codex'),
+    kimiHome: join(home, 'no-kimi'),
+    grokHome: join(home, 'no-grok'),
+    claudeHome: join(home, 'no-claude'),
+    disableWatch: true,
+    isCliInstalled: () => false,
+    kimiProcessAlive: () => {
+      kimiAliveCalls += 1
+      return false
+    },
+  })
+
+  try {
+    await sync.syncNow(['kimi'])
+    const snapshotCalls = t.mock.method(hub, 'snapshot')
+    await sync.syncNow(['kimi'])
+    assert.equal(snapshotCalls.mock.callCount(), 0, 'negative install recheck must not snapshot')
+    assert.equal(kimiAliveCalls, 0)
+
+    hub.ingest({
+      id: 'kimi-hook-start',
+      source: 'kimi',
+      eventType: 'session_start',
+      externalSessionId: 'kimi-recheck',
+      cwd: 'E:/work/kimi-recheck',
+      timestamp: Date.now(),
+    })
+    snapshotCalls.mock.resetCalls()
+    await sync.syncNow(['kimi'])
+    assert.equal(snapshotCalls.mock.callCount(), 0, 'hub-observed CLI must not need a snapshot')
+    assert.equal(kimiAliveCalls, 1, 'a Kimi row in Hub must count as installed')
+  } finally {
+    sync.stop()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('SessionSyncService ignores OpenCode SQLite sidecars and logs to prevent watch self-loops', async (t) => {
+  assert.equal(shouldTriggerWatchSync('opencode', 'opencode.db'), true)
+  assert.equal(shouldTriggerWatchSync('opencode', 'OPENCODE.DB'), true)
+  assert.equal(shouldTriggerWatchSync('opencode', 'opencode.db-shm'), false)
+  assert.equal(shouldTriggerWatchSync('opencode', 'opencode.db-wal'), false)
+  assert.equal(shouldTriggerWatchSync('opencode', 'opencode.db-journal'), false)
+  assert.equal(shouldTriggerWatchSync('opencode', 'opencode.log'), false)
+  assert.equal(shouldTriggerWatchSync('opencode', 'log\\2026.log'), false)
+
+  const home = await mkdtempJoin('codepulse-opencode-watch-loop-')
+  const opencodeHome = join(home, 'opencode')
+  await mkdir(opencodeHome, { recursive: true })
+  let opencodeReads = 0
+  let opencodeOnChange:
+    | ((eventType?: string, filename?: string | Buffer | null) => void)
+    | undefined
+  let opencodeRecursive: boolean | undefined
+  const hub = new StatusHub({ sessionThrottleMs: 0 })
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+
+  const sync = new SessionSyncService({
+    hub,
+    userHome: home,
+    codexHome: join(home, 'no-codex'),
+    grokHome: join(home, 'no-grok'),
+    claudeHome: join(home, 'no-claude'),
+    kimiHome: join(home, 'no-kimi'),
+    opencodeHome,
+    codexProcessAlive: () => false,
+    kimiProcessAlive: () => false,
+    claudeQuotaResolver: async () => undefined,
+    opencodeSessionReader: () => {
+      opencodeReads += 1
+      // Reproduce SQLite WAL read-only open touching opencode.db-shm on Windows.
+      opencodeOnChange?.('change', 'opencode.db-shm')
+      return []
+    },
+    watchFactory: (root, onChange, options) => {
+      if (root === opencodeHome) {
+        opencodeOnChange = onChange
+        opencodeRecursive = options?.recursive
+      }
+      return Object.assign(new EventEmitter(), { close: () => {} }) as FSWatcher
+    },
+  })
+
+  try {
+    await sync.start()
+    await sync.whenIdle()
+    assert.equal(opencodeRecursive, false, 'opencode watcher must not recurse into logs/storage')
+    // Drain boot rescans (500ms, 2000ms) first.
+    t.mock.timers.tick(500)
+    await sync.whenIdle()
+    t.mock.timers.tick(1_500)
+    await sync.whenIdle()
+    const afterBoot = opencodeReads
+
+    // SQLite sidecars and log churn must never schedule a rescan or self-loop.
+    opencodeOnChange?.('change', 'opencode.db-shm')
+    opencodeOnChange?.('change', 'opencode.db-wal')
+    opencodeOnChange?.('change', 'opencode.db-journal')
+    opencodeOnChange?.('change', 'opencode.log')
+    t.mock.timers.tick(5_000)
+    await sync.whenIdle()
+    assert.equal(
+      opencodeReads,
+      afterBoot,
+      'SQLite sidecars and logs must not trigger watch rescans',
+    )
+
+    // A genuine main DB write triggers exactly one scan and does not self-loop via -shm.
+    opencodeOnChange?.('change', 'opencode.db')
+    t.mock.timers.tick(250)
+    await sync.whenIdle()
+    assert.equal(opencodeReads, afterBoot + 1)
+
+    t.mock.timers.tick(2_000)
+    await sync.whenIdle()
+    assert.equal(
+      opencodeReads,
+      afterBoot + 1,
+      'reading opencode.db must not loop via opencode.db-shm',
+    )
+  } finally {
+    sync.stop()
+    t.mock.timers.reset()
     await rm(home, { recursive: true, force: true })
   }
 })

@@ -11,7 +11,8 @@
 import { spawn as nodeSpawn } from 'node:child_process'
 import { createHmac, randomBytes } from 'node:crypto'
 import { constants as fsConstants } from 'node:fs'
-import { access, stat } from 'node:fs/promises'
+import { access, readFile, realpath, stat } from 'node:fs/promises'
+import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
 import { StringDecoder } from 'node:string_decoder'
 import { join, win32 as win32Path } from 'node:path'
@@ -130,6 +131,22 @@ export interface CodexAppServerCommand {
   args: string[]
 }
 
+/** Injectable filesystem seams for locating the native Windows `codex.exe` binary. */
+export interface WindowsCodexExecutableOptions {
+  env?: NodeJS.ProcessEnv
+  arch?: string
+  isFile?: (filePath: string) => Promise<boolean>
+  readText?: (filePath: string) => Promise<string>
+  resolvePackageDir?: (fromPath: string, packageName: string) => string | undefined
+  realPath?: (filePath: string) => Promise<string>
+}
+
+/** Resolved native Windows `codex.exe` binary plus wrapper environment variables. */
+export interface WindowsCodexLaunch {
+  executable: string
+  env?: Record<string, string>
+}
+
 /** Sanitized quota result emitted by {@link CodexAppServerQuotaService}. */
 export interface CodexAppServerQuotaSnapshot {
   /** Normalized CodePulse quota payload. */
@@ -166,6 +183,8 @@ export interface CodexAppServerQuotaServiceOptions {
   now?: () => number
   /** Test seam for a non-secret `auth.json` filesystem revision. */
   credentialRevisionReader?: () => Promise<string | undefined>
+  /** Test seam for locating a direct Windows `codex.exe` executable before falling back to `codex.cmd`. */
+  windowsCodexExecutableResolver?: () => Promise<string | WindowsCodexLaunch | undefined>
 }
 
 interface PendingRequest {
@@ -206,6 +225,9 @@ export class CodexAppServerQuotaService {
   private readonly restartDelayMs: number
   private readonly now: () => number
   private readonly credentialRevisionReader: () => Promise<string | undefined>
+  private readonly windowsCodexExecutableResolver: () => Promise<
+    string | WindowsCodexLaunch | undefined
+  >
   private readonly pending = new Map<number, PendingRequest>()
   private child?: CodexAppServerChild
   private connectPromise?: Promise<void>
@@ -277,6 +299,8 @@ export class CodexAppServerQuotaService {
     this.now = options.now ?? Date.now
     this.credentialRevisionReader =
       options.credentialRevisionReader ?? (() => readCodexCredentialRevision(this.env))
+    this.windowsCodexExecutableResolver =
+      options.windowsCodexExecutableResolver ?? (() => resolveWindowsCodexLaunch({ env: this.env }))
   }
 
   /**
@@ -592,8 +616,30 @@ export class CodexAppServerQuotaService {
     const lifecycleGeneration = this.lifecycleGeneration
     const resolved = await this.resolveCommand()
     if (!this.isCurrentLifecycle(lifecycleGeneration)) return
+    try {
+      await this.spawnAndInitialize(resolved, lifecycleGeneration)
+    } catch (error) {
+      if (
+        !resolved.autoResolvedWindowsExecutable ||
+        !this.isCurrentLifecycle(lifecycleGeneration)
+      ) {
+        throw error
+      }
+      // Clear any restart timer scheduled by the failed direct binary attempt before falling back.
+      this.markConnectionHealthy()
+      // Fall back to the legacy Windows wrapper if the auto-located binary fails to start.
+      const fallback = resolveCodexAppServerCommand(this.env, this.platform)
+      await this.spawnAndInitialize(fallback, lifecycleGeneration)
+    }
+  }
+
+  private async spawnAndInitialize(
+    resolved: CodexAppServerCommand & { env?: Record<string, string> },
+    lifecycleGeneration: number,
+  ): Promise<void> {
+    const env = resolved.env ? { ...this.env, ...resolved.env } : this.env
     const child = this.spawnProcess(resolved.command, resolved.args, {
-      env: this.env,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
       windowsVerbatimArguments:
@@ -662,11 +708,35 @@ export class CodexAppServerQuotaService {
   /**
    * Resolves Codex from common GUI-invisible locations before using bare PATH.
    *
+   * On Windows without an explicit `CODEX_CLI_PATH`, prefers the native
+   * `codex.exe` directly so App Server avoids spawning `cmd.exe`, `conhost.exe`,
+   * and `node.exe` wrapper processes; falls back to `codex.cmd` when unavailable.
+   *
    * @returns Executable and arguments for a read-only App Server child.
 
    */
-  private async resolveCommand(): Promise<CodexAppServerCommand> {
-    if (this.env['CODEX_CLI_PATH'] || this.platform === 'win32') {
+  private async resolveCommand(): Promise<
+    CodexAppServerCommand & {
+      env?: Record<string, string>
+      autoResolvedWindowsExecutable?: boolean
+    }
+  > {
+    if (this.env['CODEX_CLI_PATH']) {
+      return resolveCodexAppServerCommand(this.env, this.platform)
+    }
+    if (this.platform === 'win32') {
+      const resolved = await this.windowsCodexExecutableResolver().catch(() => undefined)
+      const launch = typeof resolved === 'string' ? { executable: resolved } : resolved
+      if (launch?.executable) {
+        return {
+          ...resolveCodexAppServerCommand(
+            { ...this.env, CODEX_CLI_PATH: launch.executable },
+            this.platform,
+          ),
+          ...(launch.env ? { env: launch.env } : {}),
+          autoResolvedWindowsExecutable: true,
+        }
+      }
       return resolveCodexAppServerCommand(this.env, this.platform)
     }
     const candidates = await commandCandidates('codex', {
@@ -1273,6 +1343,200 @@ export function resolveCodexAppServerCommand(
     }
   }
   return { command: cli, args: ['app-server', '--stdio'] }
+}
+
+const WINDOWS_CODEX_TARGETS: Readonly<
+  Record<string, { packageName: string; shortName: string; targetTriple: string }>
+> = {
+  x64: {
+    packageName: '@openai/codex-win32-x64',
+    shortName: 'codex-win32-x64',
+    targetTriple: 'x86_64-pc-windows-msvc',
+  },
+  arm64: {
+    packageName: '@openai/codex-win32-arm64',
+    shortName: 'codex-win32-arm64',
+    targetTriple: 'aarch64-pc-windows-msvc',
+  },
+}
+
+/**
+ * Locates the native Windows `codex.exe` binary on `PATH` or underneath the
+ * first npm/pnpm/yarn `codex.cmd` shim on `PATH`, along with the wrapper
+ * environment variables `codex.js` normally injects for managed npm installs.
+ *
+ * Stops at the first `codex.cmd` entry on `PATH` so CodePulse never launches a
+ * different Codex installation from a lower-precedence directory; returns
+ * `undefined` when the native binary cannot be verified, letting callers fall
+ * back safely to `codex.cmd`.
+ *
+ * @param options Environment, architecture, and filesystem test seams.
+ * @returns Native executable path plus optional wrapper environment, or `undefined`.
+ */
+export async function resolveWindowsCodexLaunch(
+  options: WindowsCodexExecutableOptions = {},
+): Promise<WindowsCodexLaunch | undefined> {
+  const env = options.env ?? process.env
+  const target = WINDOWS_CODEX_TARGETS[options.arch ?? process.arch]
+  const isFile = options.isFile ?? isRegularFile
+  const readText = options.readText ?? ((filePath: string) => readFile(filePath, 'utf8'))
+  const resolvePkgDir = options.resolvePackageDir ?? resolveNodePackageDir
+  const resolveRealPath = options.realPath ?? ((filePath: string) => realpath(filePath))
+
+  const pathValue = findEnvironmentValue(env, 'PATH') ?? ''
+  const pathDirs = pathValue
+    .split(';')
+    .map((entry) => entry.trim().replace(/^"+|"+$/g, ''))
+    .filter(Boolean)
+
+  for (const dir of pathDirs) {
+    const directExe = win32Path.join(dir, 'codex.exe')
+    if (!/[\r\n\0]/.test(directExe) && (await isFile(directExe))) {
+      return { executable: directExe }
+    }
+
+    const shimPath = win32Path.join(dir, 'codex.cmd')
+    if (!(await isFile(shimPath))) continue
+
+    // First codex.cmd on PATH owns precedence: either resolve its native binary
+    // or fall back to invoking this shim directly.
+    if (!target) return undefined
+
+    const shimText = await readText(shimPath).catch(() => '')
+    const parsedJsPath = parseCodexJsFromWindowsShim(shimText, dir, env)
+    const candidateJsPaths: string[] = []
+    if (parsedJsPath) {
+      candidateJsPaths.push(parsedJsPath)
+      const realJs = await resolveRealPath(parsedJsPath).catch(() => undefined)
+      if (realJs && realJs !== parsedJsPath) candidateJsPaths.push(realJs)
+    }
+
+    const defaultJsPath = win32Path.join(dir, 'node_modules', '@openai', 'codex', 'bin', 'codex.js')
+    if (!candidateJsPaths.some((item) => item.toLowerCase() === defaultJsPath.toLowerCase())) {
+      candidateJsPaths.push(defaultJsPath)
+    }
+
+    const checked = new Set<string>()
+    for (const jsPath of candidateJsPaths) {
+      const packageRoot = codexPackageRootFromJsPath(jsPath)
+      for (const candidateExe of candidateWindowsCodexExePaths(jsPath, target, resolvePkgDir)) {
+        if (/[\r\n\0]/.test(candidateExe)) continue
+        const normalizedKey = candidateExe.toLowerCase()
+        if (checked.has(normalizedKey)) continue
+        checked.add(normalizedKey)
+        if (await isFile(candidateExe)) {
+          return {
+            executable: candidateExe,
+            env: {
+              CODEX_MANAGED_BY_NPM: '1',
+              CODEX_MANAGED_PACKAGE_ROOT: packageRoot,
+            },
+          }
+        }
+      }
+    }
+    return undefined
+  }
+  return undefined
+}
+
+/**
+ * Locates the native Windows `codex.exe` binary on `PATH` or underneath the
+ * first npm/pnpm/yarn `codex.cmd` shim on `PATH`.
+ *
+ * @param options Environment, architecture, and filesystem test seams.
+ * @returns Absolute Windows path to `codex.exe`, or `undefined` to fall back.
+ */
+export async function resolveWindowsCodexExecutable(
+  options: WindowsCodexExecutableOptions = {},
+): Promise<string | undefined> {
+  return (await resolveWindowsCodexLaunch(options))?.executable
+}
+
+function parseCodexJsFromWindowsShim(
+  shimText: string,
+  shimDir: string,
+  env: NodeJS.ProcessEnv,
+): string | undefined {
+  const match =
+    /"([^"\r\n]*[/\\]codex\.js)"/i.exec(shimText) ?? /([^\s"'\r\n]*[/\\]codex\.js)/i.exec(shimText)
+  if (!match?.[1]) return undefined
+
+  let expanded = match[1].replace(/%dp0%|%~dp0/gi, () => `${shimDir}\\`)
+  let unresolvedVar = false
+  expanded = expanded.replace(/%([^%\r\n]+)%/g, (_full, name: string) => {
+    const value = findEnvironmentValue(env, name)
+    if (value === undefined) {
+      unresolvedVar = true
+      return ''
+    }
+    return value
+  })
+  if (unresolvedVar || expanded.includes('%') || /[\r\n\0]/.test(expanded)) return undefined
+  return win32Path.resolve(shimDir, expanded)
+}
+
+const WINDOWS_VENDOR_BINARY_SUBDIRS = ['bin', 'codex'] as const
+
+function codexPackageRootFromJsPath(codexJsPath: string): string {
+  const binDir = win32Path.dirname(codexJsPath)
+  return win32Path.basename(binDir).toLowerCase() === 'bin' ? win32Path.dirname(binDir) : binDir
+}
+
+function appendWindowsCodexCandidates(
+  results: string[],
+  packageRoot: string,
+  targetTriple: string,
+): void {
+  for (const subdir of WINDOWS_VENDOR_BINARY_SUBDIRS) {
+    results.push(win32Path.join(packageRoot, 'vendor', targetTriple, subdir, 'codex.exe'))
+  }
+}
+
+function candidateWindowsCodexExePaths(
+  codexJsPath: string,
+  target: { packageName: string; shortName: string; targetTriple: string },
+  resolvePackageDir: (fromPath: string, packageName: string) => string | undefined,
+): string[] {
+  const results: string[] = []
+  const resolvedPkgDir = resolvePackageDir(codexJsPath, target.packageName)
+  if (resolvedPkgDir) {
+    appendWindowsCodexCandidates(results, resolvedPkgDir, target.targetTriple)
+  }
+
+  const pkgDir = codexPackageRootFromJsPath(codexJsPath)
+  // Hoisted sibling under `@openai/codex-win32-<arch>` (npm, yarn, pnpm store).
+  appendWindowsCodexCandidates(
+    results,
+    win32Path.join(win32Path.dirname(pkgDir), target.shortName),
+    target.targetTriple,
+  )
+  // Nested optional dependency inside `@openai/codex/node_modules`.
+  appendWindowsCodexCandidates(
+    results,
+    win32Path.join(pkgDir, 'node_modules', '@openai', target.shortName),
+    target.targetTriple,
+  )
+  // Legacy bundled layout inside `@openai/codex/vendor`.
+  appendWindowsCodexCandidates(results, pkgDir, target.targetTriple)
+  return results
+}
+
+function resolveNodePackageDir(fromPath: string, packageName: string): string | undefined {
+  try {
+    const req = createRequire(fromPath)
+    return win32Path.dirname(req.resolve(`${packageName}/package.json`))
+  } catch {
+    return undefined
+  }
+}
+
+async function isRegularFile(filePath: string): Promise<boolean> {
+  try {
+    return (await stat(filePath)).isFile()
+  } catch {
+    return false
+  }
 }
 
 /**

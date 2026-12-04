@@ -1,7 +1,7 @@
 {
   "name": "codepulse-desktop",
   "private": true,
-  "version": "1.9.1",
+  "version": "1.9.2",
   "description": "CodePulse unified desktop, HUD and e-paper configuration workbench",
   "license": "MIT",
   "type": "module",

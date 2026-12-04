@@ -541,3 +541,67 @@ test('agent cleanup restores the original Codex hooks feature flag', async () =>
     '[features]\nhooks = false # off for now\n\n[tui]\nx = 1\n',
   )
 })
+
+test('stable hook launchers are rewritten when an upgrade changes their content', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'codepulse-agent-launcher-upgrade-'))
+  const hookBinDir = join(home, 'CodePulse', 'resources', 'codepulse-hooks', 'bin')
+  const stableBin = join(home, '.codepulse', 'hooks', 'bin')
+  const launcherPath = join(stableBin, 'claude-statusline.js')
+  // A launcher left by an older release: same pointer file, no exit backstop.
+  await mkdir(stableBin, { recursive: true })
+  await writeFile(
+    launcherPath,
+    "#!/usr/bin/env node\n// older launcher\nimport 'hook-runtime.json'\n",
+  )
+
+  await configureAgents({ homeDir: home, hookBinDir })
+
+  const upgraded = await readFile(launcherPath, 'utf8')
+  assert.match(upgraded, /hook-runtime\.json/)
+  assert.match(upgraded, /child\.kill\(\)/, 'launcher must carry the exit backstop')
+  assert.match(upgraded, /\.unref\(\)/, 'the backstop must not delay a normal exit')
+
+  // Unchanged content is left alone on the next start.
+  await writeFile(launcherPath, upgraded)
+  const before = await readFile(launcherPath, 'utf8')
+  await configureAgents({ homeDir: home, hookBinDir })
+  assert.equal(await readFile(launcherPath, 'utf8'), before)
+})
+
+test('installed statusline launcher exits with its line while stdin stays open', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'codepulse-agent-launcher-run-'))
+  const hookBinDir = join(process.cwd(), 'packages', 'hooks', 'bin')
+  await configureAgents({ homeDir: home, hookBinDir })
+  const launcher = join(home, '.codepulse', 'hooks', 'bin', 'claude-statusline.js')
+  const { spawn } = await import('node:child_process')
+  const child = spawn(process.execPath, [launcher], {
+    // Unreachable server and isolated home: no real user data or network.
+    env: {
+      ...process.env,
+      HOME: home,
+      USERPROFILE: home,
+      CODEPULSE_URL: 'http://127.0.0.1:1',
+      CODEPULSE_TOKEN: 'synthetic-launcher-token',
+    },
+    stdio: ['pipe', 'pipe', 'pipe'],
+    windowsHide: true,
+  })
+  let stdout = ''
+  child.stdout.setEncoding('utf8').on('data', (chunk: string) => (stdout += chunk))
+  child.stdin.on('error', () => undefined)
+  // Complete JSON, but the pipe is deliberately never closed.
+  child.stdin.write(JSON.stringify({ model: { display_name: 'Opus' } }))
+  const exited = await new Promise<boolean>((done) => {
+    const killer = setTimeout(() => {
+      child.kill()
+      done(false)
+    }, 8000)
+    child.on('close', () => {
+      clearTimeout(killer)
+      done(true)
+    })
+  })
+  child.stdin.destroy()
+  assert.equal(exited, true, 'installed launcher hung with stdin open')
+  assert.equal(stdout, '⏺ Opus')
+})

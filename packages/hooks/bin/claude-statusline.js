@@ -12,19 +12,23 @@
  * `usage`，推导上下文规模与百分比，转发给 CodePulse，
  * 同时为 Claude 打印一行紧凑状态。
  *
- * 一切都是尽力而为、有时间上限（约 600 毫秒）且防御式的：
- * 从不抛出且总会输出一行，因此不会拖慢或破坏提示符。
+ * 一切都是尽力而为、有时间上限且防御式的：stdin 读取有时限，另有总时限
+ * 兜底；从不抛出且总会输出一行，因此不会拖慢或破坏提示符。
  *
  * @module hooks/bin/claude-statusline
  */
 import { statSync, openSync, readSync, closeSync } from 'node:fs'
-import { readStdinJson, postEvent } from '../lib/post.js'
+import { armHookDeadline, readStdinJson, postEvent } from '../lib/post.js'
 import { resolveClaudeRateLimitsForStatusline } from '../lib/claude-quota.js'
 
 /** 默认模型上下文窗口，可通过 CODEPULSE_CONTEXT_WINDOW 覆盖。 */
 const CONTEXT_WINDOW = parseTokenCount(process.env.CODEPULSE_CONTEXT_WINDOW) ?? 200000
 /** 从 transcript 末尾扫描 usage 块的字节数。 */
 const TAIL_BYTES = 512 * 1024
+
+// 总时限兜底：任何一步卡住都先补打当前所知的状态行再退出。
+let statusText = formatStatusLine({}, {})
+const deadline = armHookDeadline({ fallback: () => process.stdout.write(statusText) })
 
 const data = await readStdinJson()
 const originalUsage =
@@ -55,6 +59,7 @@ if (officialContextWindow) {
     context_used_percent: Math.min(100, Math.round((input / CONTEXT_WINDOW) * 100)),
   }
 }
+statusText = formatStatusLine(data, tokenPatch)
 
 // 额度：stdin rate_limits → OAuth usage → 本地缓存（主动补齐「等待命令行同步额度」）。
 const quota = await resolveClaudeRateLimitsForStatusline(data ?? {}, { timeoutMs: 900 })
@@ -77,22 +82,34 @@ await postEvent(
   { timeoutMs: 2_000 },
 )
 
-const model = data?.model?.display_name ?? data?.model?.id ?? 'Claude'
-const dir = data?.workspace?.current_dir ?? data?.cwd ?? ''
-const dirName = dir
-  ? dir
-      .replace(/[\\/]+$/, '')
-      .split(/[\\/]/)
-      .pop()
-  : ''
-const ctx =
-  tokenPatch.context_used_percent ??
-  data?.context_window?.used_percentage ??
-  data?.context_used_percent
-const ctxText = typeof ctx === 'number' ? ` · ctx ${Math.round(ctx)}%` : ''
-
-process.stdout.write(`⏺ ${model}${dirName ? ` · ${dirName}` : ''}${ctxText}`)
+deadline.done()
+process.stdout.write(statusText)
 process.exit(0)
+
+/**
+ * 组装给 Claude 的单行状态文本。
+ *
+ * @param {any} data Status-line stdin payload.
+ * @param {Record<string, any>} tokenPatch Context fields derived above.
+ * @returns {string} 状态行，例如 `⏺ Opus · project · ctx 42%`。
+ */
+function formatStatusLine(data, tokenPatch) {
+  const model = data?.model?.display_name ?? data?.model?.id ?? 'Claude'
+  const dir = data?.workspace?.current_dir ?? data?.cwd ?? ''
+  const dirName =
+    typeof dir === 'string' && dir
+      ? dir
+          .replace(/[\\/]+$/, '')
+          .split(/[\\/]/)
+          .pop()
+      : ''
+  const ctx =
+    tokenPatch.context_used_percent ??
+    data?.context_window?.used_percentage ??
+    data?.context_used_percent
+  const ctxText = typeof ctx === 'number' ? ` · ctx ${Math.round(ctx)}%` : ''
+  return `⏺ ${model}${dirName ? ` · ${dirName}` : ''}${ctxText}`
+}
 
 /**
  * 读取 Claude transcript（JSONL）的尾部，返回最近一条助手消息的

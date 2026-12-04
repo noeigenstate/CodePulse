@@ -9,8 +9,10 @@
  *
  * @module hooks/bin/claude-hook
  */
-import { readStdinJson, postEvent } from '../lib/post.js'
+import { armHookDeadline, readStdinJson, postEvent } from '../lib/post.js'
 
+// Never outlive the host: a few seconds at most, whatever stdin or the server do.
+armHookDeadline()
 const data = await readStdinJson()
 await postEvent({ source: 'claude_code', ...data })
 process.exit(0)

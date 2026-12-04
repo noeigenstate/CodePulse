@@ -9,9 +9,11 @@
  *
  * @module hooks/bin/grok-hook
  */
-import { readStdinJson, postEvent } from '../lib/post.js'
+import { armHookDeadline, readStdinJson, postEvent } from '../lib/post.js'
 import { readLatestGrokUsage } from '../lib/grok-usage.js'
 
+// Never outlive the host: a few seconds at most, whatever stdin or the server do.
+armHookDeadline()
 const data = await readStdinJson()
 const usagePatch = await readLatestGrokUsage(data)
 await postEvent({ source: 'grok', ...data, ...usagePatch })

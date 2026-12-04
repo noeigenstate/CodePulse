@@ -10,8 +10,10 @@
  * @module hooks/bin/codex-hook
 
  */
-import { readStdinJson, postEvent } from '../lib/post.js'
+import { armHookDeadline, readStdinJson, postEvent } from '../lib/post.js'
 
+// Never outlive the host: a few seconds at most, whatever stdin or the server do.
+armHookDeadline()
 const data = await readStdinJson()
 // Keep the host hook on the shortest path. The long-lived local server reads
 // structured rollout state and official App Server quota after accepting this

@@ -1,6 +1,6 @@
 {
   "name": "@codepulse/hud",
-  "version": "1.9.1",
+  "version": "1.9.2",
   "private": true,
   "description": "HUD renderer and preload for the shared CodePulse desktop host",
   "scripts": {

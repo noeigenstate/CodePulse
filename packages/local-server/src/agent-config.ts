@@ -200,6 +200,14 @@ child.on('exit', (code, signal) => {
   if (signal) process.exit(0)
   process.exit(code ?? 0)
 })
+// Backstop: the hook leaves on its own within seconds; never let a stuck one
+// (or this launcher) linger after its host is gone.
+setTimeout(() => {
+  try {
+    child.kill()
+  } catch {}
+  process.exit(0)
+}, 10000).unref()
 `
 }
 

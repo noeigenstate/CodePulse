@@ -15,23 +15,169 @@ import { join } from 'node:path'
 /** 本地 CodePulse 服务器的默认基础 URL。 */
 const DEFAULT_URL = 'http://127.0.0.1:17888'
 const AUTH_HEADER = 'x-codepulse-token'
+/** 等待 stdin 的最长时间：宿主总是一启动就写入，超时说明管道被遗弃。 */
+export const STDIN_TIMEOUT_MS = 1_500
+/** 已收到完整 JSON 但管道未关闭时，再等 EOF 的宽限期。 */
+const STDIN_SETTLE_MS = 100
+/** 检查启动方是否仍存在的间隔。 */
+const PARENT_POLL_MS = 250
+/** 每个 hook 进程的总时限兜底，到点强制以 0 退出。 */
+export const HOOK_DEADLINE_MS = 5_000
 
 /**
- * 读取全部 stdin 并解析为 JSON。
+ * 读取 stdin 并解析为 JSON，且有时限。
  *
- * @returns {Promise<object>} 解析后的对象；stdin 为空时为 `{}`；
+ * 正常情况下宿主写完即关闭管道，与以前一样在 EOF 时返回。宿主保持管道
+ * 打开（或自身已退出却仍有人持有写端）时，收到完整 JSON 后短暂宽限即返回；
+ * 什么都没收到则在超时或发现启动方已不存在时返回。返回后 stdin 不再
+ * 阻止进程退出。
+ *
+ * @param {{ timeoutMs?: number, settleMs?: number }} [options] Total wait and
+ *   post-JSON grace period in milliseconds.
+ * @returns {Promise<object>} 解析后的对象；stdin 为空或超时为 `{}`；
  *   输入不是合法 JSON 时为 `{ _rawText }`。从不抛出。
 
  */
-export async function readStdinJson() {
-  const chunks = []
-  for await (const chunk of process.stdin) chunks.push(chunk)
-  const text = Buffer.concat(chunks).toString('utf8').trim()
+export function readStdinJson({ timeoutMs = STDIN_TIMEOUT_MS, settleMs = STDIN_SETTLE_MS } = {}) {
+  const stdin = process.stdin
+  return new Promise((resolve) => {
+    /** @type {Buffer[]} */
+    const chunks = []
+    const parentPid = process.ppid
+    let finished = false
+    /** @type {NodeJS.Timeout | undefined} */
+    let settleTimer
+
+    const finish = () => {
+      if (finished) return
+      finished = true
+      clearTimeout(deadline)
+      clearTimeout(settleTimer)
+      clearInterval(parentWatch)
+      stdin.off('data', onData)
+      stdin.off('end', finish)
+      stdin.off('close', finish)
+      stdin.off('error', finish)
+      // Keep the handle (no destroy: the writer may still be ending it) but stop
+      // an abandoned pipe from holding the event loop open.
+      try {
+        stdin
+          .pause()(/** @type {{ unref?: () => void }} */ /** @type {unknown} */ (stdin))
+          .unref?.()
+      } catch {
+        // stdin already gone
+      }
+      resolve(parseStdinText(Buffer.concat(chunks).toString('utf8')))
+    }
+
+    /** @param {Buffer | string} chunk */
+    const onData = (chunk) => {
+      chunks.push(typeof chunk === 'string' ? Buffer.from(chunk) : chunk)
+      clearTimeout(settleTimer)
+      if (isCompleteJson(chunks)) settleTimer = setTimeout(finish, settleMs)
+    }
+
+    const deadline = setTimeout(finish, timeoutMs)
+    const parentWatch = setInterval(() => {
+      if (!isParentAlive(parentPid)) finish()
+    }, PARENT_POLL_MS)
+    try {
+      stdin.on('data', onData)
+      stdin.once('end', finish)
+      stdin.once('close', finish)
+      stdin.once('error', finish)
+      stdin.resume()
+    } catch {
+      finish()
+    }
+  })
+}
+
+/**
+ * @param {string} raw Received stdin text.
+ * @returns {object} Parsed payload, `{}` or `{ _rawText }`.
+ */
+function parseStdinText(raw) {
+  const text = raw.trim()
   if (!text) return {}
   try {
     return JSON.parse(text)
   } catch {
     return { _rawText: text }
+  }
+}
+
+/**
+ * Whether the bytes received so far form one complete JSON object or array.
+ * Only attempts a parse when the text ends like a JSON container.
+ *
+ * @param {Buffer[]} chunks Received stdin chunks.
+ * @returns {boolean}
+ */
+function isCompleteJson(chunks) {
+  const text = Buffer.concat(chunks).toString('utf8').trim()
+  const last = text[text.length - 1]
+  if (last !== '}' && last !== ']') return false
+  try {
+    const value = JSON.parse(text)
+    return typeof value === 'object' && value !== null
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Whether the process that launched this hook still exists.
+ *
+ * @param {number} parentPid Parent PID recorded at start.
+ * @returns {boolean} `false` only when the parent is known to be gone.
+ */
+function isParentAlive(parentPid) {
+  if (!parentPid || parentPid <= 1) return true
+  // POSIX re-parents orphans, so a changed ppid means the launcher exited.
+  if (process.platform !== 'win32' && process.ppid !== parentPid) return false
+  try {
+    process.kill(parentPid, 0)
+    return true
+  } catch (error) {
+    return /** @type {{ code?: string }} */ (error)?.code === 'EPERM'
+  }
+}
+
+/**
+ * 为 hook 进程装上总时限兜底：计时器不阻止正常退出，到点调用 `fallback`
+ * （例如补打状态栏一行）后强制以 0 退出。事件循环提前清空（例如某个 Promise
+ * 永远不落定）时同样调用 `fallback` 并以 0 退出。
+ *
+ * @param {{ timeoutMs?: number, fallback?: () => void }} [options] Deadline and
+ *   the output to emit when the normal path did not finish.
+ * @returns {{ done: () => void }} Call `done()` right before the normal output.
+ */
+export function armHookDeadline({ timeoutMs = HOOK_DEADLINE_MS, fallback } = {}) {
+  let settled = false
+  const flush = () => {
+    if (settled) return
+    settled = true
+    try {
+      fallback?.()
+    } catch {
+      // never let the fallback keep the process alive
+    }
+  }
+  const timer = setTimeout(() => {
+    flush()
+    process.exit(0)
+  }, timeoutMs)
+  timer.unref()
+  process.once('exit', () => {
+    flush()
+    process.exitCode = 0
+  })
+  return {
+    done() {
+      settled = true
+      clearTimeout(timer)
+    },
   }
 }
 

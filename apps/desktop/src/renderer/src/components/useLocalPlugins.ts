@@ -25,9 +25,7 @@ import {
   parseTools,
   readRememberedLife,
   rememberAfterLifeFlag,
-  setYuanbaoFlag,
   toggleLifeRow,
-  withDerivedEnabled,
   writeRememberedLife,
   type LifeTriple,
   type YuanbaoFlag,
@@ -77,6 +75,7 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
   const [message, setMessage] = useState('')
   const [messageScope, setMessageScope] = useState<'content' | 'settings'>('content')
   const [preview, setPreview] = useState<DeviceStatusV1>()
+  const [previewCardId, setPreviewCardId] = useState('')
   const [settingsOpen, setSettingsOpen] = useState(true)
   const previewedId = useRef('')
   // Only the newest preview request may land; a slower, older answer is dropped.
@@ -123,11 +122,20 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
     setMessage('')
     setSampleTopic(undefined)
     setSelectedId(card.id)
+    setPreview(undefined)
+    setPreviewCardId('')
     try {
       const next = await window.codepulse.previewAmbient(card.id)
-      if (seq === previewSeq.current) setPreview(next)
+      if (seq === previewSeq.current) {
+        setPreview(next)
+        setPreviewCardId(card.id)
+      }
     } catch {
-      if (seq === previewSeq.current) setMessage('这条内容已过期，请刷新候选。')
+      if (seq === previewSeq.current) {
+        setPreview(undefined)
+        setPreviewCardId('')
+        setMessage('这条内容已过期，请刷新候选。')
+      }
     }
   }
   /** A built-in sample for a 元宝搜索 topic: no network, no quota; tagged 示例 in the preview. */
@@ -138,11 +146,19 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
     setMessage('')
     setSelectedId('')
     setSampleTopic(topic)
+    setPreview(undefined)
+    setPreviewCardId('')
     try {
       const next = await window.codepulse.previewYuanbaoSample?.(topic)
-      if (seq === previewSeq.current) setPreview(next)
+      if (seq === previewSeq.current) {
+        setPreview(next)
+        setPreviewCardId(`sample:${topic}`)
+      }
     } catch {
-      if (seq === previewSeq.current) setPreview(undefined)
+      if (seq === previewSeq.current) {
+        setPreview(undefined)
+        setPreviewCardId('')
+      }
     }
   }
   async function importFiles(files: File[]) {
@@ -194,8 +210,13 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
     previewedId.current = card.id
     const seq = ++previewSeq.current
     setSelectedId(card.id)
+    setPreview(undefined)
+    setPreviewCardId('')
     const next = await window.codepulse.previewAmbient(card.id)
-    if (seq === previewSeq.current) setPreview(next)
+    if (seq === previewSeq.current) {
+      setPreview(next)
+      setPreviewCardId(card.id)
+    }
   }
   async function addNote() {
     setMessageScope('content')
@@ -249,16 +270,31 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
       setToolsText(ybConfig.tools.join(', '))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ybConfig.stocks.join(), ybConfig.tools.join()])
-  /** Saves a 元宝搜索 change; `enabled` is always re-derived from the six feature flags. */
+  /** Saves a 元宝搜索 change; `enabled` is always re-derived from the six feature flags on merge. */
   const editYuanbao = (patch: Partial<YuanbaoConfig>, delay = 0) =>
-    editMany({ yuanbao: withDerivedEnabled({ ...draftRef.current.yuanbao, ...patch }) }, delay)
+    editMany({ yuanbao: patch }, delay)
+  const previewMatchesSelection = Boolean(
+    preview &&
+    (sampleTopic
+      ? previewCardId === `sample:${sampleTopic}`
+      : selectedCard && previewCardId === selectedCard.id),
+  )
+  const previewReady = Boolean(selectedCard && preview && previewCardId === selectedCard.id)
+  const previewLoading = Boolean(
+    (selectedCard || sampleTopic) &&
+    !previewMatchesSelection &&
+    !(messageScope === 'content' && message),
+  )
+  const matchedPreview = previewMatchesSelection ? preview : undefined
   const previewStatus =
-    preview && target
+    matchedPreview && target
       ? {
-          ...preview,
-          display: target.status.display ? { ...target.status.display, page: 0 } : preview.display,
+          ...matchedPreview,
+          display: target.status.display
+            ? { ...target.status.display, page: 0 }
+            : matchedPreview.display,
         }
-      : preview
+      : matchedPreview
   const enabledSources = { x: draft.xEnabled, meme: draft.memeEnabled, news: draft.newsEnabled }
   const setSocialFlag = (flag: 'xEnabled' | 'memeEnabled', value: boolean) => {
     rememberedSocial.current = rememberAfterFlag(
@@ -318,14 +354,14 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
     }
     const flag: YuanbaoFlag =
       id === 'tools' ? 'toolsEnabled' : id === 'holiday' ? 'holidayEnabled' : 'newsEnabled'
-    editMany({ yuanbao: setYuanbaoFlag(ybConfig, flag, !ybConfig[flag]) })
+    editYuanbao({ [flag]: !draftRef.current.yuanbao[flag] })
   }
   /** An individual weather / gold / stocks switch in 生活卡 设置: the latest choice replaces the row's memory. */
   const setLifeFlag = (flag: keyof LifeTriple, value: boolean) => {
     const config = draftRef.current.yuanbao
     rememberedLife.current = rememberAfterLifeFlag(lifeTripleOf(config), flag, value)
     writeRememberedLife(window.localStorage, rememberedLife.current)
-    editMany({ yuanbao: setYuanbaoFlag(config, flag, value) })
+    editYuanbao({ [flag]: value })
   }
   const tempReason = !online
     ? '连接设备后可临时展示'
@@ -340,6 +376,7 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
     setSelectedId('')
     setSampleTopic(undefined)
     setPreview(undefined)
+    setPreviewCardId('')
     setMessage('')
     previewedId.current = ''
     previewSeq.current += 1
@@ -365,6 +402,7 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
       if (!selectedCard) return snapshot!
       const state = await window.codepulse.removeAmbient(selectedCard.id)
       setPreview(undefined)
+      setPreviewCardId('')
       previewSeq.current += 1
       previewedId.current = ''
       setSelectedId('')
@@ -422,7 +460,9 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
     messageScope,
     message,
     setMessage,
-    preview,
+    preview: matchedPreview,
+    previewReady,
+    previewLoading,
     target,
     previewStatus,
     onScreen,

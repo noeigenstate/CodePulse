@@ -37,6 +37,8 @@ export function LocalPluginDetail({ model }: { model: LocalPluginModel }): JSX.E
     setNote,
     addNote,
     preview,
+    previewReady,
+    previewLoading,
     target,
     previewStatus,
     onScreen,
@@ -205,18 +207,18 @@ export function LocalPluginDetail({ model }: { model: LocalPluginModel }): JSX.E
         </div>
       </section>
       <PluginInkPreview
-        status={previewStatus ?? target?.status}
-        loading={!preview && !target && !targetError}
+        status={selectedCard || sampleTopic ? previewStatus : (previewStatus ?? target?.status)}
+        loading={previewLoading || (!preview && !target && !targetError)}
         error={targetError}
         onRetry={retryTarget}
-        disabled={busy || !selectedCard || !online}
+        disabled={busy || !selectedCard || !online || !previewReady}
         reason={tempReason}
         sample={Boolean(preview)}
-        live={!preview}
+        live={!preview && !selectedCard && !sampleTopic}
         cornerTag={sampleTopic ? '示例' : onScreen ? '当前画面' : '预览'}
         message={messageScope === 'content' ? message : ''}
         onShow={() => {
-          if (busy || !selectedCard || !online) return
+          if (busy || !selectedCard || !online || !previewReady) return
           void action(
             () => window.codepulse.showAmbient(selectedCard.id),
             '已临时展示，10 分钟后自动回到节目单。',

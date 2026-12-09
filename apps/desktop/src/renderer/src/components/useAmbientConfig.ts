@@ -4,7 +4,37 @@ import {
   normalizeAmbient,
   type AmbientConfig,
   type AmbientSnapshot,
+  type YuanbaoConfig,
 } from '@codepulse/shared'
+import { withDerivedEnabled } from '../lib/yuanbaoRows.js'
+
+export type AmbientPatch = Omit<Partial<AmbientConfig>, 'yuanbao'> & {
+  yuanbao?: Partial<YuanbaoConfig>
+}
+
+export function mergeAmbientPatches(current: AmbientPatch, next: AmbientPatch): AmbientPatch {
+  const merged: AmbientPatch = { ...current, ...next }
+  if (current.yuanbao || next.yuanbao) {
+    merged.yuanbao = { ...current.yuanbao, ...next.yuanbao }
+  }
+  return merged
+}
+
+export function applyAmbientPatch(base: AmbientConfig, patch: AmbientPatch): AmbientConfig {
+  const { yuanbao: yuanbaoPatch, ...topPatch } = patch
+  const merged: AmbientConfig = { ...base, ...topPatch }
+  if (yuanbaoPatch) {
+    merged.yuanbao = withDerivedEnabled({ ...base.yuanbao, ...yuanbaoPatch })
+  }
+  return merged
+}
+
+function hasPendingPatch(patch: AmbientPatch): boolean {
+  if (Object.keys(patch).length === 0) return false
+  return Object.entries(patch).some(([key, value]) =>
+    key === 'yuanbao' ? Boolean(value && Object.keys(value as object).length > 0) : true,
+  )
+}
 
 /** One source of draft/save state for plugin settings and the standalone workbench. */
 export function useAmbientConfig() {
@@ -16,10 +46,10 @@ export function useAmbientConfig() {
   const savedConfig = useRef<AmbientConfig>()
   const draftRef = useRef(draft)
   draftRef.current = draft
+  const dirtyPatch = useRef<AmbientPatch>({})
+  const editSeq = useRef(0)
   const saveTimer = useRef<ReturnType<typeof setTimeout>>()
   const flashTimer = useRef<ReturnType<typeof setTimeout>>()
-  const unsaved = useRef(false)
-  const saveSeq = useRef(0)
   useEffect(() => {
     let alive = true,
       received = false
@@ -30,8 +60,13 @@ export function useAmbientConfig() {
           setLoadError('')
           setSnapshot(s)
           // A host that predates a setting (or sends an odd value) must not break the page.
-          savedConfig.current = normalizeAmbient(s.config)
-          setDraft(savedConfig.current)
+          const incoming = normalizeAmbient(s.config)
+          savedConfig.current = incoming
+          const next = hasPendingPatch(dirtyPatch.current)
+            ? applyAmbientPatch(incoming, dirtyPatch.current)
+            : incoming
+          draftRef.current = next
+          setDraft(next)
         }
       })
       .catch(() => {
@@ -45,8 +80,13 @@ export function useAmbientConfig() {
       const incoming = normalizeAmbient(s.config)
       if (JSON.stringify(savedConfig.current) !== JSON.stringify(incoming)) {
         savedConfig.current = incoming
-        // Never overwrite what the user is typing; the pending save carries it.
-        if (!unsaved.current) setDraft(incoming)
+        // Rebase any unsaved local edits onto the latest saved config so concurrent
+        // edits in another window (e.g. toggling a switch) are never clobbered.
+        const next = hasPendingPatch(dirtyPatch.current)
+          ? applyAmbientPatch(incoming, dirtyPatch.current)
+          : incoming
+        draftRef.current = next
+        setDraft(next)
       }
     })
     return () => {
@@ -59,38 +99,53 @@ export function useAmbientConfig() {
 
   /**
    * Rules save by themselves. `enabled` and `displayMinutes` belong to the playlist in 控制 and are
-   * never taken from the draft: the last saved values go back with every write.
+   * never taken from the draft: the last saved values go back with every write, merged only with
+   * the fields actually edited by this window.
    */
-  async function persist(next: AmbientConfig) {
-    const seq = ++saveSeq.current
+  async function persist() {
+    const editVersion = editSeq.current
+    const patchToSend = dirtyPatch.current
     const base = savedConfig.current
+    const payload = base
+      ? applyAmbientPatch(base, patchToSend)
+      : applyAmbientPatch(draftRef.current, patchToSend)
     try {
       const state = await window.codepulse.setAmbient(
-        base ? { ...next, enabled: base.enabled, displayMinutes: base.displayMinutes } : next,
+        base ? { ...payload, enabled: base.enabled, displayMinutes: base.displayMinutes } : payload,
       )
-      savedConfig.current = normalizeAmbient(state.config)
+      const incoming = normalizeAmbient(state.config)
+      savedConfig.current = incoming
       setSnapshot(state)
-      if (seq === saveSeq.current) unsaved.current = false
+      if (editVersion === editSeq.current) {
+        dirtyPatch.current = {}
+        draftRef.current = incoming
+        setDraft(incoming)
+      } else {
+        const rebased = applyAmbientPatch(incoming, dirtyPatch.current)
+        draftRef.current = rebased
+        setDraft(rebased)
+      }
       setSaveFailed(false)
       setSavedFlash(true)
       clearTimeout(flashTimer.current)
       flashTimer.current = setTimeout(() => setSavedFlash(false), 1800)
     } catch {
-      if (seq === saveSeq.current) unsaved.current = false
+      if (editVersion === editSeq.current) dirtyPatch.current = {}
       setSavedFlash(false)
       setSaveFailed(true)
     }
   }
-  const editMany = (patch: Partial<AmbientConfig>, delay = 0) => {
-    const next = { ...draftRef.current, ...patch }
+  const editMany = (patch: AmbientPatch, delay = 0) => {
+    editSeq.current += 1
+    dirtyPatch.current = mergeAmbientPatches(dirtyPatch.current, patch)
+    const next = applyAmbientPatch(savedConfig.current ?? draftRef.current, dirtyPatch.current)
     draftRef.current = next
     setDraft(next)
-    unsaved.current = true
     clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => void persist(draftRef.current), delay)
+    saveTimer.current = setTimeout(() => void persist(), delay)
   }
   const edit = <K extends keyof AmbientConfig>(name: K, value: AmbientConfig[K], delay = 0) =>
-    editMany({ [name]: value } as Partial<AmbientConfig>, delay)
+    editMany({ [name]: value } as AmbientPatch, delay)
   return {
     snapshot,
     setSnapshot,

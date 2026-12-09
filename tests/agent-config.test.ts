@@ -605,3 +605,40 @@ test('installed statusline launcher exits with its line while stdin stays open',
   assert.equal(exited, true, 'installed launcher hung with stdin open')
   assert.equal(stdout, '⏺ Opus')
 })
+
+test('cleanupGrokAgent preserves user-added top-level settings instead of deleting the file', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'codepulse-grok-user-settings-'))
+  const hookBinDir = join(home, 'hooks')
+  await configureAgents({ homeDir: home, hookBinDir })
+  const grokPath = join(home, '.grok', 'hooks', 'codepulse.json')
+  const current = JSON.parse(await readFile(grokPath, 'utf8'))
+  current.userSetting = 123
+  await writeFile(grokPath, `${JSON.stringify(current, null, 2)}\n`, 'utf8')
+
+  await cleanupAgents({ homeDir: home, hookBinDir })
+
+  const after = JSON.parse(await readFile(grokPath, 'utf8'))
+  assert.equal(after.userSetting, 123)
+  assert.equal(after.hooks, undefined)
+})
+
+test('Codex TOML [features] with inline comment is updated in place without duplicate tables', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'codepulse-codex-comment-'))
+  const codexDir = join(home, '.codex')
+  const configPath = join(codexDir, 'config.toml')
+  await mkdir(codexDir, { recursive: true })
+  await writeFile(configPath, '[features] # preferences\nhooks = false\n', 'utf8')
+
+  await configureAgents({ homeDir: home, hookBinDir: join(home, 'hooks') })
+  const afterConfigure = await readFile(configPath, 'utf8')
+  assert.equal((afterConfigure.match(/^\[\s*features\s*\]/gm) ?? []).length, 1)
+  assert.match(afterConfigure, /^hooks = true$/m)
+
+  // Modify another key so cleanup falls back to surgical TOML editing.
+  await writeFile(configPath, `${afterConfigure}other = 1\n`, 'utf8')
+  await cleanupAgents({ homeDir: home, hookBinDir: join(home, 'hooks') })
+  const afterCleanup = await readFile(configPath, 'utf8')
+  assert.equal((afterCleanup.match(/^\[\s*features\s*\]/gm) ?? []).length, 1)
+  assert.match(afterCleanup, /^hooks = false$/m)
+  assert.match(afterCleanup, /^other = 1$/m)
+})

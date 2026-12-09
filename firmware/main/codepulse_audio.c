@@ -15,7 +15,13 @@ void codepulse_audio_stop(void) {}
 #endif
 #include "audio_board_config.h"
 #include "audio_pin_policy.h"
+#include "codepulse_discovery.h"
 #include "device_config.h"
+
+/* Defined in codepulse_discovery.c; kept out of codepulse_discovery.h to avoid
+ * altering the Wasm preview manifest hashes for a non-renderer symbol. */
+extern esp_err_t codepulse_discovery_get_verified(const codepulse_device_config_t *config,
+                                                  codepulse_server_endpoint_t *endpoint);
 #include "device_identity.h"
 #include "wifi_manager.h"
 #include "cJSON.h"
@@ -139,13 +145,19 @@ static esp_err_t request(const char *path,const void *body,size_t length,const c
   codepulse_device_config_t config;
   esp_err_t err=codepulse_device_config_load(&config);
   if(err!=ESP_OK)return err;
+  /* Use only the desktop endpoint verified by the main status client so audio
+   * works with serverId-only configs and never sends the device token to a
+   * stale fallback IP that may now belong to another host. */
+  codepulse_server_endpoint_t endpoint;
+  err=codepulse_discovery_get_verified(&config,&endpoint);
+  if(err!=ESP_OK){memset(&config,0,sizeof(config));return err;}
   char url[256];
-  int n=snprintf(url,sizeof(url),"http://%s:%u/api/v1/device/%s%s",config.server_host,(unsigned)config.server_port,
+  int n=snprintf(url,sizeof(url),"http://%s:%u/api/v1/device/%s%s",endpoint.host,(unsigned)endpoint.port,
     !strncmp(path,"work/",5)?"":"assistant/",path);
-  if(n<=0||(size_t)n>=sizeof(url))return ESP_ERR_INVALID_SIZE;
+  if(n<=0||(size_t)n>=sizeof(url)){memset(&config,0,sizeof(config));return ESP_ERR_INVALID_SIZE;}
   esp_http_client_config_t cfg={.url=url,.timeout_ms=65000,.event_handler=on_http,.user_data=response,.disable_auto_redirect=true,.buffer_size=2048,.buffer_size_tx=1024};
   esp_http_client_handle_t http=esp_http_client_init(&cfg);
-  if(!http)return ESP_ERR_NO_MEM;
+  if(!http){memset(&config,0,sizeof(config));return ESP_ERR_NO_MEM;}
   err=esp_http_client_set_header(http,"X-CodePulse-Device-Token",config.device_token);
   if(err==ESP_OK)err=esp_http_client_set_header(http,"X-CodePulse-Device-Id",s_device_id);
   if(err==ESP_OK&&body){
@@ -156,6 +168,7 @@ static esp_err_t request(const char *path,const void *body,size_t length,const c
   if(err==ESP_OK&&!s_stopped)err=esp_http_client_perform(http);
   int status=esp_http_client_get_status_code(http);esp_http_client_cleanup(http);
   memset(&config,0,sizeof(config));
+  if(status==401)codepulse_discovery_invalidate();
   if(err==ESP_OK&&(status!=200||response->failed||response->has_odd_byte))err=ESP_ERR_INVALID_RESPONSE;
   return err;
 }

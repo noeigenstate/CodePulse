@@ -55,17 +55,25 @@ export function adminRoutes(app: FastifyInstance, context: Context): void {
       logo_hash: string | null
     }[]
     return {
-      reviews: rows.map(({ manifest_json, payload_json, logo_hash, ...row }) => {
-        const manifest = JSON.parse(manifest_json) as PluginManifest
-        const payload = JSON.parse(payload_json) as { cards?: unknown[]; endpoint?: string }
-        return {
-          ...row,
-          logoUrl: logoUrl(row.pluginId, logo_hash),
-          kind: manifest.kind,
-          cardCount: payload.cards?.length ?? null,
-          endpoint: payload.endpoint ?? null,
-        }
-      }),
+      reviews: rows.map(
+        ({ manifest_json, payload_json, logo_hash, pluginName: liveName, ...row }) => {
+          const manifest = JSON.parse(manifest_json) as PluginManifest
+          const payload = JSON.parse(payload_json) as { cards?: unknown[]; endpoint?: string }
+          const submittedName = manifest.name || liveName
+          return {
+            ...row,
+            pluginName: submittedName,
+            livePluginName: liveName !== submittedName ? liveName : null,
+            summary: manifest.summary ?? '',
+            description: manifest.description ?? '',
+            logoUrl: logoUrl(row.pluginId, logo_hash),
+            kind: manifest.kind,
+            cardCount: payload.cards?.length ?? null,
+            cards: payload.cards ?? null,
+            endpoint: payload.endpoint ?? null,
+          }
+        },
+      ),
     }
   })
 

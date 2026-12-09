@@ -38,3 +38,24 @@ function tokenSlot(storage: () => Storage, key: string): TokenSlot {
 export const storeSession = tokenSlot(() => sessionStorage, 'codepulse.store')
 /** Developer session: kept across visits. */
 export const devSession = tokenSlot(() => localStorage, 'codepulse.dev')
+
+/**
+ * Exchanges a one-time desktop connect code for a store session token.
+ * Always clears any prior device session before/on failure so a failed bind
+ * never silently leaves an older device's session active for installs or edits.
+ */
+export async function exchangeStoreCode(
+  code: string,
+  session: Pick<TokenSlot, 'set' | 'clear'>,
+  exchange: (code: string) => Promise<{ token: string }>,
+): Promise<boolean> {
+  session.clear()
+  try {
+    const { token } = await exchange(code)
+    session.set(token)
+    return true
+  } catch {
+    session.clear()
+    return false
+  }
+}

@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { readFileSync } from 'node:fs'
+import { resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import type { IpcMain, IpcMainInvokeEvent, WebContents } from 'electron'
 import { normalizeAmbient, normalizeShellPreferences, type StatusSnapshot } from '@codepulse/shared'
 import { StatusHub, toDeviceStatusV1 } from '@codepulse/core'
@@ -9,6 +11,7 @@ import {
   registerPluginIpc,
   guardPluginNavigation,
   coalescePluginChanges,
+  isTrustedRendererUrl,
 } from '../apps/desktop/src/main/plugin-ipc.js'
 import { pluginPlatformUrl } from '../apps/desktop/src/plugin-platform-config.js'
 import { pluginPlatformCsp } from '../apps/desktop/plugin-platform-csp.js'
@@ -655,6 +658,77 @@ test('main-frame navigation and redirects are not blocked or opened externally',
   }
   assert.equal(prevented, 0)
   assert.deepEqual(opened, [])
+})
+
+test('untrusted main-frame navigation is blocked and isTrustedRendererUrl validates document URL', () => {
+  const frameHandlers: ((event: {
+    url: string
+    isMainFrame: boolean
+    preventDefault: () => void
+  }) => void)[] = []
+  let willNavigate!: (event: { preventDefault: () => void }, url: string) => void
+  const contents = {
+    setWindowOpenHandler: () => {},
+    on: (event: string, handler: unknown) => {
+      if (event === 'will-frame-navigate' || event === 'will-redirect')
+        frameHandlers.push(handler as (typeof frameHandlers)[number])
+      if (event === 'will-navigate') willNavigate = handler as typeof willNavigate
+    },
+  } as unknown as WebContents
+  let prevented = 0
+  const opened: string[] = []
+  guardPluginNavigation(
+    contents,
+    baseUrl,
+    async (url) => {
+      opened.push(url)
+    },
+    (url) => isTrustedRendererUrl(url, { devUrl: 'http://localhost:5173' }),
+  )
+  for (const handler of frameHandlers) {
+    handler({
+      url: 'https://evil.example/phish',
+      isMainFrame: true,
+      preventDefault: () => {
+        prevented++
+      },
+    })
+  }
+  willNavigate(
+    {
+      preventDefault: () => {
+        prevented++
+      },
+    },
+    'https://evil.example/top',
+  )
+  assert.equal(prevented, 3)
+  assert.deepEqual(opened, [
+    'https://evil.example/phish',
+    'https://evil.example/phish',
+    'https://evil.example/top',
+  ])
+  assert.equal(
+    isTrustedRendererUrl('http://localhost:5173/#settings', { devUrl: 'http://localhost:5173' }),
+    true,
+  )
+  assert.equal(
+    isTrustedRendererUrl('https://evil.example/', { devUrl: 'http://localhost:5173' }),
+    false,
+  )
+  const htmlPath = resolve('apps/desktop/out/renderer/index.html')
+  assert.equal(
+    isTrustedRendererUrl(`${pathToFileURL(htmlPath).href}#home`, {
+      rendererHtmlPath: htmlPath,
+    }),
+    true,
+  )
+  assert.equal(
+    isTrustedRendererUrl('file:///etc/passwd', {
+      rendererHtmlPath: htmlPath,
+    }),
+    false,
+  )
 })
 
 test('CSP transform uses the same configured image and frame origin, preserving other directives', () => {

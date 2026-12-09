@@ -9,7 +9,7 @@ import { selectDeskContent } from './assistant-presentation.js'
 import { ProductShell, shellPreferenceStore } from './product-shell.js'
 import { registerProductIpc } from './product-ipc.js'
 import { ScreenWorkbenchWindow } from './screen-workbench-window.js'
-import { registerPluginIpc, guardPluginNavigation } from './plugin-ipc.js'
+import { registerPluginIpc, guardPluginNavigation, isTrustedRendererUrl } from './plugin-ipc.js'
 import { registerAmbientIpc } from './ambient-ipc.js'
 import { inkAllowsAmbient, inkFeatureAt } from './ambient-plan.js'
 import { InkStatusRuntime, computeInkStatus } from './ink-status.js'
@@ -142,7 +142,8 @@ let postProvisionWaiters = 0
 /** 本地 HTTP 服务是否已成功监听（失败时禁止配置 Hook，避免打到其它进程）。 */
 let localServerReady = false
 let db: DB | null = null
-let dbInitAttempted = false
+let dbRetryAfter = 0
+const DB_RETRY_COOLDOWN_MS = 10_000
 const pendingDbEvents: AgentEvent[] = []
 let deferredInitStarted = false
 let deferredInitTimer: NodeJS.Timeout | null = null
@@ -287,8 +288,15 @@ function createWindow(): void {
       }),
   )
 
-  guardPluginNavigation(mainWindow.webContents, configuredPluginPlatformUrl(), (url) =>
-    shell.openExternal(url),
+  const trustedRendererOptions = {
+    devUrl: process.env['ELECTRON_RENDERER_URL'],
+    rendererHtmlPath: join(__dirname, '../renderer/index.html'),
+  }
+  guardPluginNavigation(
+    mainWindow.webContents,
+    configuredPluginPlatformUrl(),
+    (url) => shell.openExternal(url),
+    (url) => isTrustedRendererUrl(url, trustedRendererOptions),
   )
 
   attachWindowReveal(mainWindow, {
@@ -341,10 +349,16 @@ function wireHub(): void {
     if (event.internal?.quotaRefresh || event.internal?.sessionSync) return
     usageDirty = true
     if (!db) {
-      if (!dbInitAttempted && pendingDbEvents.length < MAX_PENDING_DB_EVENTS) {
-        pendingDbEvents.push(event)
+      if (deferredInitStarted && Date.now() >= dbRetryAfter) {
+        ensureDb()
       }
-      return
+      if (!db) {
+        if (pendingDbEvents.length >= MAX_PENDING_DB_EVENTS) {
+          pendingDbEvents.shift()
+        }
+        pendingDbEvents.push(event)
+        return
+      }
     }
     try {
       persistEvent(db, event)
@@ -567,9 +581,15 @@ function registerIpc(): void {
         display: deviceDisplaySnapshot().config,
       }).shell,
   )
+  const trustedRendererOptions = {
+    devUrl: process.env['ELECTRON_RENDERER_URL'],
+    rendererHtmlPath: join(__dirname, '../renderer/index.html'),
+  }
   registerPluginIpc(ipcMain, {
     trusted: (event) =>
-      event.sender === mainWindow?.webContents && event.senderFrame === event.sender.mainFrame,
+      event.sender === mainWindow?.webContents &&
+      event.senderFrame === event.sender.mainFrame &&
+      isTrustedRendererUrl(event.senderFrame?.url || event.sender.getURL(), trustedRendererOptions),
     theme: () => windowTheme,
     open: (theme, options) => ensureAmbientRuntime().openPlugins(theme, options),
     refresh: () => ensureAmbientRuntime().plugins?.refresh(true) ?? Promise.resolve(),
@@ -802,9 +822,9 @@ function registerIpc(): void {
   })
 }
 
-function ensureDb(): DB | null {
-  if (db || dbInitAttempted) return db
-  dbInitAttempted = true
+function ensureDb(options?: { force?: boolean }): DB | null {
+  if (db) return db
+  if (!options?.force && Date.now() < dbRetryAfter) return null
   const dbPath = join(app.getPath('userData'), 'codepulse.sqlite')
   const detail = startupTimer.enabled ? formatSqliteSizeDetail(dbPath) : undefined
   startupTimer.measure(
@@ -813,6 +833,7 @@ function ensureDb(): DB | null {
       try {
         const opened = openDb(dbPath)
         db = opened.db
+        dbRetryAfter = 0
         usageScanner = createUsageScanner(opened.sqlite)
         console.log(`[codepulse] SQLite ready at ${dbPath}`)
         if (pendingDbEvents.length > 0) {
@@ -825,9 +846,12 @@ function ensureDb(): DB | null {
             }
           }
         }
+        if (deferredInitStarted && !usageScanTimer && !firstUsageScanTimer) {
+          startUsageScans()
+        }
       } catch (err) {
         db = null
-        pendingDbEvents.length = 0
+        dbRetryAfter = Date.now() + DB_RETRY_COOLDOWN_MS
         console.error('[codepulse] SQLite unavailable - running without persistence', err)
         console.error(
           '[codepulse] Live dashboard still works; the Usage page stays empty until SQLite loads.',
@@ -1385,7 +1409,7 @@ function startUsageScans(): void {
 async function getUsageSnapshot(
   query: Partial<UsageLedgerQuery> | undefined,
 ): Promise<UsageLedgerSnapshot | null> {
-  ensureDb()
+  ensureDb({ force: true })
   const sqlite = usageScanner?.options.sqlite
   if (!sqlite) return null
   await runUsageScan()
@@ -1532,8 +1556,9 @@ async function installLatestUpdate(): Promise<UpdateInstallResult> {
     }
 
     // Detached spawn: shell.openPath can block on UAC and leave the UI stuck on
-    // "installing". NSIS also waits if CodePulse is still running with locked files.
-    launchInstallerDetached(installerPath)
+    // "installing". Wait for spawn confirmation before quitting so a failed
+    // launch restores the window and reports an error instead of exiting silently.
+    await launchInstallerDetached(installerPath)
 
     // Exit ASAP so the installer can replace files; delay only enough for IPC to flush.
     setTimeout(() => {
@@ -1543,7 +1568,7 @@ async function installLatestUpdate(): Promise<UpdateInstallResult> {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     console.error('[codepulse] failed to install update', err)
-    // Restore window if download failed after hide (should only fail before hide).
+    // Restore window if download or installer launch failed after hide.
     try {
       mainWindow?.show()
     } catch {
@@ -1569,18 +1594,42 @@ function broadcastUpdateProgress(progress: UpdateDownloadProgress): void {
 }
 
 /**
- * Launch the NSIS installer without waiting for it (or for UAC).
+ * Launch the NSIS installer without waiting for it to finish (or for UAC),
+ * but wait for OS process spawn confirmation so launch errors are surfaced.
  * Using detached+unref keeps the child alive after CodePulse exits.
  */
-export function launchInstallerDetached(installerPath: string): void {
-  const child = spawn(installerPath, [], {
-    detached: true,
-    stdio: 'ignore',
-    windowsHide: false,
-  })
-  child.unref()
-  child.on('error', (err) => {
-    console.error('[codepulse] failed to launch installer', err)
+export function launchInstallerDetached(
+  installerPath: string,
+  spawnImpl: typeof spawn = spawn,
+): Promise<void> {
+  return new Promise((resolve, reject) => {
+    let settled = false
+    let child: ReturnType<typeof spawn>
+    try {
+      child = spawnImpl(installerPath, [], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: false,
+      })
+    } catch (err) {
+      console.error('[codepulse] failed to launch installer', err)
+      reject(err)
+      return
+    }
+    child.once('error', (err) => {
+      console.error('[codepulse] failed to launch installer', err)
+      if (!settled) {
+        settled = true
+        reject(err)
+      }
+    })
+    child.once('spawn', () => {
+      if (!settled) {
+        settled = true
+        child.unref()
+        resolve()
+      }
+    })
   })
 }
 

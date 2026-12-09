@@ -257,21 +257,30 @@ function countPrivateRows(sqlite: Database.Database): number {
 
 function migrateCommandHintsBatched(sqlite: Database.Database): void {
   const select = sqlite.prepare(
-    `SELECT id, command FROM events
-     WHERE command IS NOT NULL
+    `SELECT rowid, id, command FROM events
+     WHERE rowid > ?
+       AND command IS NOT NULL
        AND (file_type_hints IS NULL OR file_type_hints = '')
+     ORDER BY rowid ASC
      LIMIT ?`,
   )
   const saveHints = sqlite.prepare(
     "UPDATE events SET file_type_hints = ? WHERE id = ? AND (file_type_hints IS NULL OR file_type_hints = '')",
   )
 
+  let lastRowid = 0
   for (;;) {
-    const batch = select.all(HINT_MIGRATE_BATCH) as Array<{ id: string; command: string }>
+    const batch = select.all(lastRowid, HINT_MIGRATE_BATCH) as Array<{
+      rowid: number
+      id: string
+      command: string
+    }>
     if (batch.length === 0) break
+    lastRowid = batch[batch.length - 1]!.rowid
     const tx = sqlite.transaction((rows: Array<{ id: string; command: string }>) => {
       for (const row of rows) {
-        saveHints.run(toPersistedFileTypeHints(row.command) ?? null, row.id)
+        const hints = toPersistedFileTypeHints(row.command)
+        if (hints) saveHints.run(hints, row.id)
       }
     })
     tx(batch)

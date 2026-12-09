@@ -159,6 +159,37 @@ test('CP1 request timeout exposes only a stable error code', async () => {
   await client.close()
 })
 
+test('CP1 request times out promptly even if serial drain hangs without unhandled rejections', async () => {
+  const port = new FakePort(() => undefined)
+  let releaseDrain: (() => void) | undefined
+  port.drain = (callback) => {
+    releaseDrain = () => callback()
+  }
+  const unhandled: unknown[] = []
+  const onUnhandled = (reason: unknown) => unhandled.push(reason)
+  process.on('unhandledRejection', onUnhandled)
+  const client = new Cp1Client(port as unknown as DeviceSerialConnection)
+  try {
+    const start = Date.now()
+    await assert.rejects(
+      client.request('hello', { timeoutMs: 15 }),
+      (error: unknown) => error instanceof DeviceProvisioningFailure && error.code === 'timeout',
+    )
+    assert.ok(Date.now() - start < 200, 'request should not hang waiting for drain')
+    assert.equal(port.writtenBufferReferences.length, 1)
+    assert.equal(
+      port.writtenBufferReferences[0]?.every((byte) => byte === 0),
+      true,
+    )
+    releaseDrain?.()
+    await new Promise((r) => setTimeout(r, 10))
+    assert.deepEqual(unhandled, [])
+  } finally {
+    process.off('unhandledRejection', onUnhandled)
+    await client.close()
+  }
+})
+
 test('invalid Wi-Fi input is rejected before the serial port opens', async () => {
   const adapter = new FakeAdapter(
     [{ path: PORT_PATH, vendorId: '303a', productId: '1001' }],

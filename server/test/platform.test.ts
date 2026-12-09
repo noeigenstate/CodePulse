@@ -156,16 +156,28 @@ test('未审核版本不可见，审核通过公开；拒绝后版本仍不可�
   const reviews = await call(app, 'GET', '/api/v1/admin/reviews', undefined, admin)
   assert.equal(reviews.body.reviews[0].cardCount, 1)
   assert.equal(reviews.body.reviews[0].endpoint, null)
+  assert.equal(reviews.body.reviews[0].pluginName, pack.name)
+  assert.equal(reviews.body.reviews[0].summary, pack.summary)
+  assert.equal(reviews.body.reviews[0].cards.length, 1)
+  assert.equal(reviews.body.reviews[0].cards[0].text, card.text)
   await approve(app, uploaded.versionId, admin)
   assert.equal((await call(app, 'GET', `/api/v1/plugins/${pack.id}`)).body.plugin.version, '1.0.0')
   const v2 = await call(
     app,
     'POST',
     `/api/v1/dev/plugins/${pack.id}/versions`,
-    { manifest: { ...pack, version: '1.1.0' }, cards: [card] },
+    {
+      manifest: { ...pack, name: '新名字内容包', summary: '新摘要', version: '1.1.0' },
+      cards: [{ ...card, text: '待审核的新正文' }],
+    },
     token,
   )
   assert.equal(v2.status, 200)
+  const pendingV2 = await call(app, 'GET', '/api/v1/admin/reviews', undefined, admin)
+  assert.equal(pendingV2.body.reviews[0].pluginName, '新名字内容包')
+  assert.equal(pendingV2.body.reviews[0].livePluginName, pack.name)
+  assert.equal(pendingV2.body.reviews[0].summary, '新摘要')
+  assert.equal(pendingV2.body.reviews[0].cards[0].text, '待审核的新正文')
   assert.equal(
     (
       await call(

@@ -76,10 +76,20 @@ export function mergeJsonDrafts(
   const drafts = inferred.map((next, i) => {
     const same = kept[i]
     if (same) return same
-    // An edited card replaces the draft that stood in its place, unless that one moved.
-    const before = i < previous.length && !used.has(i) ? previous[i] : undefined
+    // Match an edited card back to its previous draft even when reordered in JSON:
+    // first by card id, then by identical packed bitmap, then by original slot index.
+    let beforeIdx = next.id
+      ? previous.findIndex((prev, idx) => !used.has(idx) && prev.id === next.id)
+      : -1
+    if (beforeIdx < 0 && next.imageHex) {
+      beforeIdx = previous.findIndex(
+        (prev, idx) => !used.has(idx) && Boolean(prev.imageHex) && prev.imageHex === next.imageHex,
+      )
+    }
+    if (beforeIdx < 0 && i < previous.length && !used.has(i)) beforeIdx = i
+    const before = beforeIdx >= 0 ? previous[beforeIdx] : undefined
     if (before) {
-      used.add(i)
+      used.add(beforeIdx)
       const dropsEditor = EDITOR_ONLY[before.kind] === true
       const dropsImage = before.kind === 'image' && next.kind !== 'image'
       if (dropsEditor || dropsImage)

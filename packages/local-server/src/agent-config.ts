@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
+import { access, chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -537,6 +537,10 @@ function hasAnyHookCommand(hooks: JsonObject | undefined): boolean {
   )
 }
 
+function isTomlFeaturesHeader(line: string | undefined): boolean {
+  return /^\[\s*features\s*\](?:\s*#.*)?$/.test(line ?? '')
+}
+
 function ensureTomlFeatureEnabled(text: string): string {
   const normalized = text.replace(/\r\n/g, '\n')
   const lines = normalized.length > 0 ? normalized.split('\n') : []
@@ -544,7 +548,7 @@ function ensureTomlFeatureEnabled(text: string): string {
   let featuresEnd = lines.length
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]?.trim()
-    if (line === '[features]') {
+    if (isTomlFeaturesHeader(line)) {
       featuresStart = index
       continue
     }
@@ -577,7 +581,7 @@ function disableTomlHooksFeature(text: string): string {
   let featuresEnd = lines.length
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]?.trim()
-    if (line === '[features]') {
+    if (isTomlFeaturesHeader(line)) {
       featuresStart = index
       continue
     }
@@ -617,7 +621,7 @@ function findTomlFeaturesSection(text: string): TomlFeaturesSection {
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index]?.trim() ?? ''
     if (start < 0) {
-      if (line === '[features]') start = index
+      if (isTomlFeaturesHeader(line)) start = index
       continue
     }
     if (line.startsWith('[')) {
@@ -725,11 +729,28 @@ async function readTextIfExists(path: string): Promise<string | undefined> {
   }
 }
 
-async function writeText(path: string, text: string): Promise<void> {
+async function existingFileMode(path: string): Promise<number | undefined> {
+  try {
+    const info = await stat(path)
+    return info.mode & 0o777
+  } catch (error) {
+    if ((error as { code?: string }).code === 'ENOENT') return undefined
+    throw error
+  }
+}
+
+async function writeText(path: string, text: string, options?: { mode?: number }): Promise<void> {
   await mkdir(dirname(path), { recursive: true })
+  const mode = options?.mode ?? (await existingFileMode(path))
   const tempPath = `${path}.codepulse-${process.pid}-${Date.now()}.tmp`
   try {
-    await writeFile(tempPath, text, 'utf8')
+    await writeFile(tempPath, text, {
+      encoding: 'utf8',
+      ...(mode !== undefined ? { mode } : {}),
+    })
+    if (mode !== undefined) {
+      await chmod(tempPath, mode).catch(() => undefined)
+    }
     await rename(tempPath, path)
   } catch (error) {
     await unlink(tempPath).catch(() => undefined)
@@ -792,9 +813,9 @@ export async function cleanupGrokAgent(
       if (Object.keys(hooks).length === 0) delete hooksJson.hooks
     }
 
-    // CodePulse 独占的 hook 文件：清理后若无剩余 hooks 则删除文件
+    // CodePulse 独占的 hook 文件：清理后若无剩余 hooks 且无用户自定义字段才删除文件
     const hasRemaining = hasAnyHookCommand(objectValue(hooksJson.hooks))
-    if (!hasRemaining) {
+    if (!hasRemaining && Object.keys(hooksJson).length === 0) {
       try {
         await unlink(path)
         return { path, changed: true, configured: false }
@@ -1038,8 +1059,7 @@ async function writeManagedText(
     entry.written = text
     const manifestPath = restoreManifestPath(options)
     // Snapshots may hold credentials from the user's CLI configs.
-    await writeText(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
-    await chmod(manifestPath, 0o600).catch(() => undefined)
+    await writeText(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`, { mode: 0o600 })
   })
   manifestQueue = task.catch(() => undefined)
   await task
@@ -1079,7 +1099,7 @@ async function writeBackupOnce(path: string, original: string): Promise<void> {
   const backupPath = `${path}.codepulse.bak`
   await mkdir(dirname(backupPath), { recursive: true })
   try {
-    await writeFile(backupPath, original, { encoding: 'utf8', flag: 'wx' })
+    await writeFile(backupPath, original, { encoding: 'utf8', flag: 'wx', mode: 0o600 })
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
   }

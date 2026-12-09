@@ -28,12 +28,16 @@ export function DeviceProvisioningPanel({ copy }: Props): JSX.Element {
   const [fallbackHost, setFallbackHost] = useState('')
   const [ipcUnavailable, setIpcUnavailable] = useState(false)
   const activeRef = useRef(false)
+  // Only the panel instance that initiated provisioning may cancel it on unmount.
+  const startedBySelfRef = useRef(false)
 
   useEffect(() => {
     let mounted = true
     const unsubscribe = window.codepulse.onDeviceProvisioning((next) => {
       if (!mounted) return
-      activeRef.current = isProvisioning(next)
+      const nextActive = isProvisioning(next)
+      activeRef.current = nextActive
+      if (!nextActive) startedBySelfRef.current = false
       setSnapshot(next)
     })
     void window.codepulse
@@ -57,7 +61,10 @@ export function DeviceProvisioningPanel({ copy }: Props): JSX.Element {
       unsubscribe()
       setWifiPassword('')
       void window.codepulse.stopDeviceScan()
-      if (activeRef.current) void window.codepulse.cancelDeviceProvisioning()
+      if (startedBySelfRef.current && activeRef.current) {
+        startedBySelfRef.current = false
+        void window.codepulse.cancelDeviceProvisioning()
+      }
     }
   }, [])
 
@@ -101,12 +108,21 @@ export function DeviceProvisioningPanel({ copy }: Props): JSX.Element {
     // Renderer 不持久化密码；提交后输入框立即清空。
     setWifiPassword('')
     try {
+      startedBySelfRef.current = true
+      activeRef.current = true
       const provisioning = window.codepulse.provisionDevice(request)
       request.wifiPassword = ''
-      void provisioning.then(setSnapshot).catch(() => {
-        setIpcUnavailable(true)
-      })
+      void provisioning
+        .then((result) => {
+          startedBySelfRef.current = false
+          setSnapshot(result)
+        })
+        .catch(() => {
+          startedBySelfRef.current = false
+          setIpcUnavailable(true)
+        })
     } catch {
+      startedBySelfRef.current = false
       request.wifiPassword = ''
       setIpcUnavailable(true)
     }

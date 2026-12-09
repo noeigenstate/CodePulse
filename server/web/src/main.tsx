@@ -3,7 +3,7 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { api, useMockApi } from './api'
 import { App } from './App'
-import { storeSession } from './session'
+import { exchangeStoreCode, storeSession } from './session'
 import './styles.css'
 
 const params = new URLSearchParams(location.search)
@@ -26,11 +26,8 @@ async function startSession() {
   params.delete('code')
   const query = params.toString()
   history.replaceState(null, '', `${location.pathname}${query && `?${query}`}${location.hash}`)
-  // A spent or expired code only means the page stays in browse-only mode.
-  await api.storeSession(code).then(
-    ({ token }) => storeSession.set(token),
-    () => undefined,
-  )
+  // A spent or expired code clears any prior device session so the page stays in browse-only mode.
+  await exchangeStoreCode(code, storeSession, api.storeSession)
 }
 
 async function main() {

@@ -60,6 +60,51 @@ test('openDb heals legacy events schema without file_type_hints', async () => {
   }
 })
 
+test('legacy privacy migration terminates on commands without file extensions', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'codepulse-storage-pwd-'))
+  const file = join(home, 'legacy-pwd.sqlite')
+  let opened: ReturnType<typeof openDb> | undefined
+  try {
+    const Database = (await import('better-sqlite3')).default
+    const raw = new Database(file)
+    raw.exec(`
+      CREATE TABLE events (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        event_type TEXT NOT NULL,
+        external_session_id TEXT,
+        external_turn_id TEXT,
+        workspace_path TEXT,
+        model TEXT,
+        tool_name TEXT,
+        command TEXT,
+        file_type_hints TEXT,
+        message TEXT,
+        raw TEXT,
+        timestamp INTEGER NOT NULL,
+        created_at INTEGER NOT NULL DEFAULT (unixepoch() * 1000)
+      );
+      INSERT INTO events (id, source, event_type, command, file_type_hints, timestamp)
+      VALUES
+        ('e-pwd', 'claude', 'tool_start', 'pwd', NULL, ${Date.now()}),
+        ('e-ts', 'claude', 'tool_start', 'cat app.ts', NULL, ${Date.now() + 1});
+    `)
+    raw.close()
+
+    opened = openDb(file)
+    const rows = opened.sqlite
+      .prepare('SELECT id, command, file_type_hints FROM events ORDER BY id')
+      .all() as Array<{ id: string; command: string | null; file_type_hints: string | null }>
+    assert.deepEqual(rows, [
+      { id: 'e-pwd', command: null, file_type_hints: null },
+      { id: 'e-ts', command: null, file_type_hints: '.ts' },
+    ])
+  } finally {
+    opened?.sqlite.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('pruneEventsBefore deletes old raw events and token snapshots', async () => {
   const home = await mkdtemp(join(tmpdir(), 'codepulse-storage-prune-'))
   let opened: ReturnType<typeof openDb>

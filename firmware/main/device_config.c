@@ -9,6 +9,9 @@
 #include "nvs_flash.h"
 
 #define DEVICE_CONFIG_NAMESPACE "codepulse"
+#define DEVICE_CONFIG_KEY_BLOB "cfg_blob"
+#define DEVICE_CONFIG_BLOB_MAGIC 0x43504332UL /* "CPC2" */
+#define DEVICE_CONFIG_BLOB_VERSION 2U
 #define DEVICE_CONFIG_KEY_WIFI_SSID "wifi_ssid"
 #define DEVICE_CONFIG_KEY_WIFI_PASSWORD "wifi_pass"
 #define DEVICE_CONFIG_KEY_SERVER_ID "server_id"
@@ -18,7 +21,48 @@
 #define DEVICE_CONFIG_KEY_VERSION "config_ver"
 #define DEVICE_CONFIG_VERSION 1
 
+typedef struct {
+  uint32_t magic;
+  uint32_t version;
+  codepulse_device_config_t config;
+  uint32_t crc32;
+} device_config_blob_t;
+
 static bool s_nvs_ready;
+
+static void secure_zero(void *memory, size_t length) {
+  volatile unsigned char *cursor = (volatile unsigned char *)memory;
+  while (length-- > 0) {
+    *cursor++ = 0;
+  }
+}
+
+static uint32_t config_crc32(const uint8_t *data, size_t length) {
+  uint32_t crc = 0xFFFFFFFFUL;
+  for (size_t i = 0; i < length; ++i) {
+    crc ^= data[i];
+    for (int bit = 0; bit < 8; ++bit) {
+      crc = (crc >> 1) ^ (0xEDB88320UL & (uint32_t)(-(int32_t)(crc & 1UL)));
+    }
+  }
+  return ~crc;
+}
+
+static void copy_normalized_config(codepulse_device_config_t *dst,
+                                   const codepulse_device_config_t *src) {
+  memset(dst, 0, sizeof(*dst));
+  memcpy(dst->wifi_ssid, src->wifi_ssid,
+         strnlen(src->wifi_ssid, CODEPULSE_WIFI_SSID_MAX_BYTES));
+  memcpy(dst->wifi_password, src->wifi_password,
+         strnlen(src->wifi_password, CODEPULSE_WIFI_PASSWORD_MAX_BYTES));
+  memcpy(dst->server_id, src->server_id,
+         strnlen(src->server_id, CODEPULSE_SERVER_ID_MAX_BYTES));
+  memcpy(dst->server_host, src->server_host,
+         strnlen(src->server_host, CODEPULSE_SERVER_HOST_MAX_BYTES));
+  dst->server_port = src->server_port;
+  memcpy(dst->device_token, src->device_token,
+         strnlen(src->device_token, CODEPULSE_DEVICE_TOKEN_MAX_BYTES));
+}
 
 esp_err_t codepulse_device_config_init(void) {
   if (s_nvs_ready) {
@@ -167,6 +211,38 @@ esp_err_t codepulse_device_config_load(codepulse_device_config_t *config) {
     return err;
   }
 
+  /* Prefer the atomic single-blob record written by current firmware. */
+  device_config_blob_t blob;
+  memset(&blob, 0, sizeof(blob));
+  size_t blob_size = sizeof(blob);
+  const esp_err_t blob_err =
+      nvs_get_blob(handle, DEVICE_CONFIG_KEY_BLOB, &blob, &blob_size);
+  if (blob_err == ESP_OK) {
+    nvs_close(handle);
+    const uint32_t expected_crc =
+        config_crc32((const uint8_t *)&blob, offsetof(device_config_blob_t, crc32));
+    if (blob_size != sizeof(blob) || blob.magic != DEVICE_CONFIG_BLOB_MAGIC ||
+        blob.version != DEVICE_CONFIG_BLOB_VERSION ||
+        blob.crc32 != expected_crc) {
+      secure_zero(&blob, sizeof(blob));
+      return ESP_ERR_INVALID_CRC;
+    }
+    *config = blob.config;
+    secure_zero(&blob, sizeof(blob));
+    err = codepulse_device_config_validate(config);
+    if (err != ESP_OK) {
+      secure_zero(config, sizeof(*config));
+      return err;
+    }
+    return ESP_OK;
+  }
+  secure_zero(&blob, sizeof(blob));
+  if (blob_err != ESP_ERR_NVS_NOT_FOUND) {
+    nvs_close(handle);
+    return blob_err;
+  }
+
+  /* Backwards-compatible fallback for devices upgraded from multi-key v1 NVS. */
   err = load_string(handle, DEVICE_CONFIG_KEY_WIFI_SSID, config->wifi_ssid,
                     sizeof(config->wifi_ssid));
   if (err == ESP_OK) {
@@ -197,13 +273,13 @@ esp_err_t codepulse_device_config_load(codepulse_device_config_t *config) {
   nvs_close(handle);
 
   if (err != ESP_OK) {
-    memset(config, 0, sizeof(*config));
+    secure_zero(config, sizeof(*config));
     return err;
   }
 
   err = codepulse_device_config_validate(config);
   if (err != ESP_OK) {
-    memset(config, 0, sizeof(*config));
+    secure_zero(config, sizeof(*config));
     return err;
   }
 
@@ -228,29 +304,18 @@ codepulse_device_config_save(const codepulse_device_config_t *config) {
     return err;
   }
 
-  err = nvs_set_u8(handle, DEVICE_CONFIG_KEY_VERSION, DEVICE_CONFIG_VERSION);
-  if (err == ESP_OK) {
-    err = nvs_set_str(handle, DEVICE_CONFIG_KEY_WIFI_SSID, config->wifi_ssid);
-  }
-  if (err == ESP_OK) {
-    err = nvs_set_str(handle, DEVICE_CONFIG_KEY_WIFI_PASSWORD,
-                      config->wifi_password);
-  }
-  if (err == ESP_OK) {
-    err = nvs_set_str(handle, DEVICE_CONFIG_KEY_SERVER_ID, config->server_id);
-  }
-  if (err == ESP_OK) {
-    err =
-        nvs_set_str(handle, DEVICE_CONFIG_KEY_SERVER_HOST, config->server_host);
-  }
-  if (err == ESP_OK) {
-    err =
-        nvs_set_u16(handle, DEVICE_CONFIG_KEY_SERVER_PORT, config->server_port);
-  }
-  if (err == ESP_OK) {
-    err = nvs_set_str(handle, DEVICE_CONFIG_KEY_DEVICE_TOKEN,
-                      config->device_token);
-  }
+  /* Write the entire configuration as one versioned, CRC-protected NVS blob so
+   * a power loss mid-save never leaves a mixed SSID/password/token tuple. */
+  device_config_blob_t blob;
+  memset(&blob, 0, sizeof(blob));
+  blob.magic = DEVICE_CONFIG_BLOB_MAGIC;
+  blob.version = DEVICE_CONFIG_BLOB_VERSION;
+  copy_normalized_config(&blob.config, config);
+  blob.crc32 =
+      config_crc32((const uint8_t *)&blob, offsetof(device_config_blob_t, crc32));
+
+  err = nvs_set_blob(handle, DEVICE_CONFIG_KEY_BLOB, &blob, sizeof(blob));
+  secure_zero(&blob, sizeof(blob));
   if (err == ESP_OK) {
     err = nvs_commit(handle);
   }

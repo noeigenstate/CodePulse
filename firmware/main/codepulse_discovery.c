@@ -8,6 +8,8 @@
 #include "device_identity.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "mdns.h"
 
 #define CODEPULSE_MDNS_PROTOCOL_VERSION "1"
@@ -16,6 +18,8 @@
 static const char *TAG = "codepulse_mdns";
 static bool s_mdns_ready;
 static httpd_handle_t s_health_server;
+static portMUX_TYPE s_cache_mux = portMUX_INITIALIZER_UNLOCKED;
+static bool s_cached_verified;
 static char s_cached_server_id[CODEPULSE_SERVER_ID_MAX_BYTES + 1];
 static codepulse_server_endpoint_t s_cached_endpoint;
 
@@ -256,9 +260,15 @@ esp_err_t codepulse_discovery_resolve(const codepulse_device_config_t *config,
   if (config->server_id[0] == '\0') {
     return fallback_endpoint(config, endpoint);
   }
+  bool cache_hit = false;
+  portENTER_CRITICAL(&s_cache_mux);
   if (s_cached_endpoint.host[0] != '\0' &&
       strcmp(s_cached_server_id, config->server_id) == 0) {
     *endpoint = s_cached_endpoint;
+    cache_hit = true;
+  }
+  portEXIT_CRITICAL(&s_cache_mux);
+  if (cache_hit) {
     return ESP_OK;
   }
   if (!s_mdns_ready) {
@@ -273,9 +283,12 @@ esp_err_t codepulse_discovery_resolve(const codepulse_device_config_t *config,
     for (const mdns_result_t *result = results; result != NULL;
          result = result->next) {
       if (query_result_endpoint(result, config->server_id, endpoint)) {
+        portENTER_CRITICAL(&s_cache_mux);
+        s_cached_verified = false;
         memcpy(s_cached_server_id, config->server_id,
                strlen(config->server_id) + 1);
         s_cached_endpoint = *endpoint;
+        portEXIT_CRITICAL(&s_cache_mux);
         ESP_LOGI(TAG, "paired desktop discovered at %s:%u", endpoint->host,
                  (unsigned int)endpoint->port);
         break;
@@ -296,13 +309,47 @@ esp_err_t codepulse_discovery_resolve(const codepulse_device_config_t *config,
 }
 
 void codepulse_discovery_invalidate(void) {
+  portENTER_CRITICAL(&s_cache_mux);
+  s_cached_verified = false;
   memset(s_cached_server_id, 0, sizeof(s_cached_server_id));
   memset(&s_cached_endpoint, 0, sizeof(s_cached_endpoint));
+  portEXIT_CRITICAL(&s_cache_mux);
 }
 
 void codepulse_discovery_remember(const codepulse_device_config_t *config,
                                   const codepulse_server_endpoint_t *endpoint) {
-  if (!config || !endpoint || !endpoint->host[0]) return;
+  if (!config || !endpoint || !endpoint->host[0] || endpoint->port == 0) return;
+  portENTER_CRITICAL(&s_cache_mux);
   memcpy(s_cached_server_id, config->server_id, sizeof(s_cached_server_id));
   s_cached_endpoint = *endpoint;
+  s_cached_verified = true;
+  portEXIT_CRITICAL(&s_cache_mux);
+}
+
+/* Returns the last authenticated desktop endpoint for this config (thread-safe). */
+esp_err_t codepulse_discovery_get_verified(const codepulse_device_config_t *config,
+                                           codepulse_server_endpoint_t *endpoint);
+
+esp_err_t codepulse_discovery_get_verified(const codepulse_device_config_t *config,
+                                           codepulse_server_endpoint_t *endpoint) {
+  if (config == NULL || endpoint == NULL) {
+    return ESP_ERR_INVALID_ARG;
+  }
+  memset(endpoint, 0, sizeof(*endpoint));
+  bool ok = false;
+  portENTER_CRITICAL(&s_cache_mux);
+  if (s_cached_verified && s_cached_endpoint.host[0] != '\0' &&
+      s_cached_endpoint.port != 0) {
+    if (config->server_id[0] != '\0') {
+      ok = strcmp(s_cached_server_id, config->server_id) == 0;
+    } else {
+      ok = strcmp(s_cached_endpoint.host, config->server_host) == 0 &&
+           s_cached_endpoint.port == config->server_port;
+    }
+    if (ok) {
+      *endpoint = s_cached_endpoint;
+    }
+  }
+  portEXIT_CRITICAL(&s_cache_mux);
+  return ok ? ESP_OK : ESP_ERR_NOT_FOUND;
 }

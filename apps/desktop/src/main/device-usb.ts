@@ -204,11 +204,16 @@ export class Cp1Client {
       this.pending.set(id, pending)
     })
 
-    try {
-      await this.writeFrame(frame)
-    } catch {
-      this.finishPending(id, new DeviceProvisioningFailure('serial_unavailable'))
-    }
+    // Attach a rejection handler before starting the write so a timeout/abort
+    // firing while write/drain is in flight never triggers unhandledRejection.
+    void response.catch(() => undefined)
+    void this.writeFrame(frame).catch((err) => {
+      const failure =
+        err instanceof DeviceProvisioningFailure
+          ? err
+          : new DeviceProvisioningFailure('serial_unavailable')
+      this.finishPending(id, failure)
+    })
     return (await response) as T
   }
 
@@ -279,6 +284,9 @@ export class Cp1Client {
     try {
       await new Promise<void>((resolve, reject) => {
         this.port.write(encoded, (writeError) => {
+          // Data has been handed off to the transport; scrub secrets immediately
+          // even if drain later stalls.
+          encoded.fill(0)
           if (writeError) {
             reject(writeError)
             return

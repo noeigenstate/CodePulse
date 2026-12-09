@@ -6,6 +6,10 @@ export interface UpdateInfo {
   installable: boolean
   installerName?: string
   installerUrl?: string
+  /** Lower-case hex SHA-256 of the installer, as published by the release API. */
+  installerSha256?: string
+  /** Installer size in bytes, as published by the release API. */
+  installerSize?: number
   /** Bullet lines from the GitHub Release body (user-facing changelog). */
   releaseNotes?: string[]
 }

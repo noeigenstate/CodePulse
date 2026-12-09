@@ -9,6 +9,7 @@ import {
   normalizeAssistantSettings,
   type AssistantDependencies,
 } from './assistant-service.js'
+import { readJsonObjectForUpdate } from './secret-file.js'
 
 export function createAssistantRuntime(
   directory: string,
@@ -93,7 +94,7 @@ export function createAssistantRuntime(
         throw new Error('密钥格式无效')
       if (!secureAvailable()) throw new Error('系统加密存储不可用，未保存密钥')
       const key = field as AssistantSecret,
-        stored = read(keysPath)
+        stored = readJsonObjectForUpdate(keysPath)
       const provider = service.snapshot().settings.provider
       const slot = key === 'llmKey' ? 'llm:' + provider : key
       if (value.trim()) stored[slot] = safeStorage.encryptString(value.trim()).toString('base64')

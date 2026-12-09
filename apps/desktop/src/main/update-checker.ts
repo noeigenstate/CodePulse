@@ -1,4 +1,5 @@
-import { createWriteStream } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createReadStream, createWriteStream } from 'node:fs'
 import { mkdir, open, rename, stat, unlink } from 'node:fs/promises'
 import { request as httpRequest, type IncomingMessage } from 'node:http'
 import { request as httpsRequest } from 'node:https'
@@ -48,6 +49,8 @@ export type DownloadProgressListener = (progress: DownloadProgress) => void
 interface ReleaseAsset {
   name?: unknown
   browser_download_url?: unknown
+  size?: unknown
+  digest?: unknown
 }
 
 interface ReleasePayload {
@@ -110,6 +113,8 @@ export function buildUpdateInfo(
     installable: Boolean(installer),
     installerName: installer?.name,
     installerUrl: installer?.url,
+    ...(installer?.sha256 ? { installerSha256: installer.sha256 } : {}),
+    ...(installer?.size ? { installerSize: installer.size } : {}),
     ...(releaseNotes.length > 0 ? { releaseNotes } : {}),
   }
 }
@@ -241,14 +246,21 @@ export async function downloadInstaller(
 
   await mkdir(directory, { recursive: true })
   const destination = join(directory, sanitizeInstallerName(update.installerName))
-  const candidates = buildDownloadCandidates(update.installerUrl)
+  const expected: InstallerExpectation = {
+    sha256: update.installerSha256,
+    size: update.installerSize,
+  }
+  // Mirrors are third parties: use them only when the release API published a
+  // digest the downloaded bytes can be checked against.
+  const candidates = expected.sha256
+    ? buildDownloadCandidates(update.installerUrl)
+    : [update.installerUrl.trim()]
 
   onProgress?.({ phase: 'preparing', received: 0, percent: 0 })
 
-  // Quick size probe (best-effort) so we can reuse a complete local cache.
-  const quickProbe = await pickDownloadSource(candidates).catch(() => undefined)
-  if (await isCompleteCachedFile(destination, quickProbe?.total)) {
-    const total = quickProbe?.total
+  // A cached file is reused only when its digest matches the published one.
+  if (await isCompleteCachedFile(destination, expected)) {
+    const total = expected.size
     onProgress?.({
       phase: 'downloading',
       received: total ?? 0,
@@ -285,7 +297,7 @@ export async function downloadInstaller(
         total: probe.total,
         percent: 100,
       })
-      await verifyDownloadedFile(destination, probe.total)
+      await verifyDownloadedFile(destination, { ...expected, size: expected.size ?? probe.total })
       return destination
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
@@ -672,33 +684,60 @@ function sleep(ms: number): Promise<void> {
   })
 }
 
-async function isCompleteCachedFile(
+interface InstallerExpectation {
+  sha256?: string
+  size?: number
+}
+
+/** Streams a file through SHA-256 and returns the lower-case hex digest. */
+export function sha256File(path: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256')
+    const stream = createReadStream(path)
+    stream.on('data', (chunk) => hash.update(chunk))
+    stream.on('error', reject)
+    stream.on('end', () => resolve(hash.digest('hex')))
+  })
+}
+
+/** A cached installer is trusted only when its bytes match the published digest. */
+export async function isCompleteCachedFile(
   path: string,
-  expectedSize: number | undefined,
+  expected: InstallerExpectation,
 ): Promise<boolean> {
+  if (!expected.sha256) return false
   try {
     const info = await stat(path)
-    if (info.size < 1_000_000) return false
-    if (expectedSize != null && expectedSize > 0) return info.size === expectedSize
-    return info.size > 1_000_000
+    if (expected.size != null && expected.size > 0 && info.size !== expected.size) return false
+    return (await sha256File(path)) === expected.sha256
   } catch {
     return false
   }
 }
 
-async function verifyDownloadedFile(path: string, expectedSize: number | undefined): Promise<void> {
+export async function verifyDownloadedFile(
+  path: string,
+  expected: InstallerExpectation,
+): Promise<void> {
   const info = await stat(path)
   if (info.size <= 0) {
     throw new Error('Downloaded installer is empty.')
   }
+  if (expected.size != null && expected.size > 0 && info.size !== expected.size) {
+    throw new Error(
+      `Downloaded installer size mismatch (got ${info.size}, expected ${expected.size}).`,
+    )
+  }
+  if (expected.sha256) {
+    const actual = await sha256File(path)
+    if (actual !== expected.sha256) {
+      throw new Error('Downloaded installer does not match the published SHA-256 digest.')
+    }
+    return
+  }
   if (info.size < 1_000_000) {
     throw new Error(
       `Downloaded installer is unexpectedly small (${info.size} bytes). The download may have failed.`,
-    )
-  }
-  if (expectedSize != null && expectedSize > 0 && info.size !== expectedSize) {
-    throw new Error(
-      `Downloaded installer size mismatch (got ${info.size}, expected ${expectedSize}).`,
     )
   }
 }
@@ -711,15 +750,27 @@ function asReleasePayload(value: unknown): ReleasePayload | null {
 function findWindowsInstaller(
   assets: unknown,
   version: string,
-): { name: string; url: string } | null {
+): { name: string; url: string; sha256?: string; size?: number } | null {
   if (!Array.isArray(assets)) return null
+  // The version must stand alone: 1.9.2 must not match 1.9.20 or 11.9.2.
+  // `version` is digits and dots only (see parseVersionString).
+  const escaped = version.replace(/\./g, '\\.')
+  const exactVersion = new RegExp(`(?<![\\d.])${escaped}(?!\\.?\\d)`)
   for (const rawAsset of assets) {
     const asset = rawAsset as ReleaseAsset
     const name = pickString(asset.name)
     const url = pickString(asset.browser_download_url)
     if (!name || !url) continue
     const lower = name.toLowerCase()
-    if (lower.endsWith('.exe') && lower.includes(version.toLowerCase())) return { name, url }
+    if (!lower.endsWith('.exe') || !exactVersion.test(lower)) continue
+    const digest = pickString(asset.digest)
+      ?.match(/^sha256:([0-9a-f]{64})$/i)?.[1]
+      ?.toLowerCase()
+    const size =
+      typeof asset.size === 'number' && Number.isSafeInteger(asset.size) && asset.size > 0
+        ? asset.size
+        : undefined
+    return { name, url, ...(digest ? { sha256: digest } : {}), ...(size ? { size } : {}) }
   }
   return null
 }

@@ -1,16 +1,23 @@
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { test } from 'node:test'
 import {
   buildDownloadCandidates,
   buildUpdateInfo,
   compareVersions,
   computeUpdateSnoozeUntil,
+  isCompleteCachedFile,
   isNewerVersion,
   isUpdateSnoozed,
   parseReleaseNotes,
   planByteRanges,
+  sha256File,
   UPDATE_CHECK_INTERVAL_MS,
   UPDATE_SNOOZE_MS,
+  verifyDownloadedFile,
 } from '../apps/desktop/src/main/update-checker.js'
 
 test('update check policy is every 6h with 24h dismiss snooze', () => {
@@ -201,4 +208,90 @@ test('planByteRanges covers the full installer without gaps or overlaps', () => 
     cursor = range.end + 1
   }
   assert.equal(cursor, total)
+})
+
+test('buildUpdateInfo extracts digest and size and rejects prefix-only version matches', () => {
+  const digestHex = 'a'.repeat(64)
+  const mismatched = buildUpdateInfo(
+    {
+      tag_name: 'v1.9.2',
+      html_url: 'https://github.com/noeigenstate/CodePulse/releases/tag/v1.9.2',
+      assets: [
+        {
+          name: 'CodePulse-1.9.20.exe',
+          browser_download_url: 'https://example.test/1.9.20.exe',
+          size: 20_000_000,
+          digest: `sha256:${digestHex}`,
+        },
+        {
+          name: 'CodePulse-11.9.2.exe',
+          browser_download_url: 'https://example.test/11.9.2.exe',
+          size: 20_000_000,
+          digest: `sha256:${digestHex}`,
+        },
+      ],
+    },
+    '1.9.1',
+    'win32',
+  )
+  assert.equal(mismatched?.installable, false)
+
+  const exact = buildUpdateInfo(
+    {
+      tag_name: 'v1.9.2',
+      html_url: 'https://github.com/noeigenstate/CodePulse/releases/tag/v1.9.2',
+      assets: [
+        {
+          name: 'CodePulse-1.9.20.exe',
+          browser_download_url: 'https://example.test/1.9.20.exe',
+        },
+        {
+          name: 'CodePulse_1.9.2_x64-setup.exe',
+          browser_download_url: 'https://example.test/1.9.2.exe',
+          size: 12_345_678,
+          digest: `sha256:${digestHex.toUpperCase()}`,
+        },
+      ],
+    },
+    '1.9.1',
+    'win32',
+  )
+  assert.equal(exact?.installable, true)
+  assert.equal(exact?.installerName, 'CodePulse_1.9.2_x64-setup.exe')
+  assert.equal(exact?.installerSha256, digestHex)
+  assert.equal(exact?.installerSize, 12_345_678)
+})
+
+test('installer cache reuse and verification enforce SHA-256 digest when published', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'codepulse-update-test-'))
+  try {
+    const file = join(dir, 'setup.exe')
+    const payload = Buffer.from('codepulse-installer-bytes')
+    writeFileSync(file, payload)
+    const digest = createHash('sha256').update(payload).digest('hex')
+
+    assert.equal(await sha256File(file), digest)
+    assert.equal(await isCompleteCachedFile(file, { size: payload.length }), false)
+    assert.equal(
+      await isCompleteCachedFile(file, { sha256: '0'.repeat(64), size: payload.length }),
+      false,
+    )
+    assert.equal(
+      await isCompleteCachedFile(file, { sha256: digest, size: payload.length + 1 }),
+      false,
+    )
+    assert.equal(await isCompleteCachedFile(file, { sha256: digest, size: payload.length }), true)
+
+    await verifyDownloadedFile(file, { sha256: digest, size: payload.length })
+    await assert.rejects(
+      verifyDownloadedFile(file, { sha256: '0'.repeat(64), size: payload.length }),
+      /SHA-256/,
+    )
+    await assert.rejects(
+      verifyDownloadedFile(file, { sha256: digest, size: payload.length + 1 }),
+      /size mismatch/,
+    )
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

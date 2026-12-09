@@ -14,6 +14,7 @@ import {
   type VisualCardKind,
 } from '../web/src/studio/card-templates.js'
 import { switchCardMode, type CardModeState } from '../web/src/studio/card-mode.js'
+import { exchangeStoreCode } from '../web/src/session.js'
 import { FIT_RATIO, sheetSize } from '../web/src/studio/canvas-zoom.js'
 import { canvasText, templateElements } from '../web/src/studio/free-elements.js'
 
@@ -262,4 +263,47 @@ test('JSON 里改了一张：只有它按 JSON 重建，会丢画布时先要确
   assert.equal(shifted.losses, undefined)
   assert.ok(shifted.change?.cards)
   shifted.change.cards.forEach((d, i) => assert.equal(d, cards[i + 1]))
+})
+
+test('JSON 里调换顺序并改了画布标题后切回可视化，仍会提示画布图层将丢失', () => {
+  const [canvas, , , text] = editorCards()
+  const start: CardModeState = {
+    cards: [canvas!, text!],
+    cardMode: 'visual',
+    rawCardsJson: '',
+  }
+  const inJson = { ...start, ...switchCardMode(start, 'json').change }
+  const json = JSON.parse(inJson.rawCardsJson) as Record<string, unknown>[]
+  // Swap order so text moves to 0 and edited canvas moves to 1.
+  const swapped = [json[1]!, { ...json[0]!, source: '换顺序后的标题' }]
+  const asked = switchCardMode({ ...inJson, rawCardsJson: JSON.stringify(swapped) }, 'visual')
+  assert.equal(asked.change, null)
+  assert.equal(asked.error, '')
+  assert.deepEqual(
+    asked.losses?.map((l) => [l.index, l.from, l.to]),
+    [[1, 'canvas', 'image']],
+  )
+})
+
+test('exchangeStoreCode 连接新设备失败时清空旧设备会话，进入只浏览模式', async () => {
+  let token = 'old-device-token'
+  const slot = {
+    set(next: string) {
+      token = next
+    },
+    clear() {
+      token = ''
+    },
+  }
+  const failed = await exchangeStoreCode('expired-code', slot, async () => {
+    throw new Error('expired')
+  })
+  assert.equal(failed, false)
+  assert.equal(token, '')
+
+  const succeeded = await exchangeStoreCode('valid-code', slot, async () => ({
+    token: 'new-device-token',
+  }))
+  assert.equal(succeeded, true)
+  assert.equal(token, 'new-device-token')
 })

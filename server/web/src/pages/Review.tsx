@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { api, type Invite, type Review } from '../api'
+import { EpdPreview } from '../EpdPreview'
 import { dateTime, kindName } from '../format'
 import { useAction, useAsync } from '../hooks'
 import { Button, ErrorLine, Icon, State, type StateTone } from '../ui'
@@ -144,6 +145,7 @@ function Invites() {
 }
 
 function Row({ review, done }: { review: Review; done: (message: string) => void }) {
+  const [inspecting, setInspecting] = useState(false)
   const [rejecting, setRejecting] = useState(false)
   const [note, setNote] = useState('')
   const { busy, error, run } = useAction()
@@ -153,19 +155,29 @@ function Row({ review, done }: { review: Review; done: (message: string) => void
       done(decision === 'approved' ? '已通过' : '已退回')
     })
   const detail = review.endpoint ?? `${review.cardCount ?? 0} 张卡片`
+  const cards = Array.isArray(review.cards) ? review.cards : []
 
   return (
     <div className="list-row" role="row">
       <div className="who c-who">
         <Icon name={review.pluginName} logoUrl={review.logoUrl} />
         <div>
-          <div>{`${review.pluginName} ${review.version}`}</div>
+          <div>
+            {`${review.pluginName} ${review.version}`}
+            {review.livePluginName && (
+              <span className="meta">{`（原名：${review.livePluginName}）`}</span>
+            )}
+          </div>
           <div className="meta">{`${kindName[review.kind]} · ${detail}`}</div>
+          {review.summary && <div className="meta">{review.summary}</div>}
         </div>
       </div>
       <span className="meta c-state">{review.developer}</span>
       <span className="meta c-time">{dateTime(review.submittedAt)}</span>
       <div className="actions c-act">
+        <Button compact disabled={busy} onClick={() => setInspecting(!inspecting)}>
+          {inspecting ? '收起内容' : '查看内容'}
+        </Button>
         <Button compact disabled={busy} onClick={() => setRejecting(!rejecting)}>
           退回
         </Button>
@@ -173,6 +185,31 @@ function Row({ review, done }: { review: Review; done: (message: string) => void
           通过
         </Button>
       </div>
+      {inspecting && (
+        <div className="c-note" aria-label="待审核内容详情">
+          <div style={{ width: '100%', display: 'grid', gap: '10px' }}>
+            {review.description && <div className="meta">{`说明：${review.description}`}</div>}
+            {review.endpoint && <div className="meta">{`Webhook 地址：${review.endpoint}`}</div>}
+            {cards.length > 0 && (
+              <>
+                <EpdPreview cards={cards} error="" label={review.pluginName} />
+                <ol
+                  className="meta"
+                  style={{ margin: 0, paddingLeft: '18px', display: 'grid', gap: '4px' }}
+                >
+                  {cards.map((c, idx) => (
+                    <li key={c.id || idx}>
+                      <strong>{c.source || c.id}</strong>
+                      {c.text ? `：${c.text}` : ''}
+                      {c.imageHex ? ' [位图]' : ''}
+                    </li>
+                  ))}
+                </ol>
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {rejecting && (
         <div className="c-note">
           <input

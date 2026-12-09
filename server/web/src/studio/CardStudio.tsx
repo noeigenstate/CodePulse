@@ -92,6 +92,13 @@ export function CardStudio({
     contrast: 0,
   })
   const loadedImages = useRef<Map<string, HTMLImageElement>>(new Map())
+  const imageLoadSeq = useRef<Map<string, number>>(new Map())
+  const draftsRef = useRef(drafts)
+  draftsRef.current = drafts
+  const onDraftsChangeRef = useRef(onDraftsChange)
+  onDraftsChangeRef.current = onDraftsChange
+  const imgOptsRef = useRef(imgOpts)
+  imgOptsRef.current = imgOpts
   const deckList = useRef<HTMLDivElement>(null)
   /** Set when an arranging button is about to turn disabled under the keyboard's focus. */
   const focusRow = useRef(false)
@@ -128,8 +135,18 @@ export function CardStudio({
   }
   const current = drafts[safeIdx] ?? createCardDraft('text', 0)
 
+  const emitDrafts = (next: VisualCardDraft[]) => {
+    draftsRef.current = next
+    onDraftsChangeRef.current(next)
+  }
+
   const updateCurrent = (patch: Partial<VisualCardDraft>) => {
-    onDraftsChange(drafts.map((d, i) => (i === safeIdx ? { ...d, ...patch } : d)))
+    const targetId = current.id
+    emitDrafts(
+      draftsRef.current.map((d, i) =>
+        d.id === targetId || (targetId === '' && i === safeIdx) ? { ...d, ...patch } : d,
+      ),
+    )
   }
 
   // Keep poster bitmaps freshly rendered whenever poster fields change.
@@ -198,41 +215,49 @@ export function CardStudio({
   }
 
   const addCard = (kind: VisualCardKind) => {
-    if (drafts.length >= MAX_CARDS) return
-    const next = [...drafts, createCardDraft(kind, drafts.length)]
+    const latest = draftsRef.current
+    if (latest.length >= MAX_CARDS) return
+    const next = [...latest, createCardDraft(kind, latest.length)]
     keepFocus(next.length >= MAX_CARDS)
-    onDraftsChange(next)
+    emitDrafts(next)
     setActiveIdx(next.length - 1)
     setImageError('')
   }
 
   const duplicateCurrent = () => {
-    if (drafts.length >= MAX_CARDS) return
+    const latest = draftsRef.current
+    if (latest.length >= MAX_CARDS) return
+    const idx = Math.min(activeIdx, Math.max(0, latest.length - 1))
+    const base = latest[idx] ?? current
     const copy: VisualCardDraft = {
-      ...structuredClone(current),
-      id: `card-${String(drafts.length + 1).padStart(3, '0')}`,
+      ...structuredClone(base),
+      id: `card-${String(latest.length + 1).padStart(3, '0')}`,
     }
-    const next = [...drafts.slice(0, safeIdx + 1), copy, ...drafts.slice(safeIdx + 1)]
+    const next = [...latest.slice(0, idx + 1), copy, ...latest.slice(idx + 1)]
     keepFocus(next.length >= MAX_CARDS)
-    onDraftsChange(next)
-    setActiveIdx(safeIdx + 1)
+    emitDrafts(next)
+    setActiveIdx(idx + 1)
   }
 
   const removeCurrent = () => {
-    if (drafts.length <= 1) return
-    const next = drafts.filter((_, i) => i !== safeIdx)
+    const latest = draftsRef.current
+    if (latest.length <= 1) return
+    const idx = Math.min(activeIdx, Math.max(0, latest.length - 1))
+    const next = latest.filter((_, i) => i !== idx)
     keepFocus(next.length <= 1)
-    onDraftsChange(next)
-    setActiveIdx(Math.max(0, safeIdx - 1))
+    emitDrafts(next)
+    setActiveIdx(Math.max(0, idx - 1))
   }
 
   const moveCurrent = (delta: -1 | 1) => {
-    const target = safeIdx + delta
-    if (target < 0 || target >= drafts.length) return
-    const next = [...drafts]
-    ;[next[safeIdx], next[target]] = [next[target]!, next[safeIdx]!]
+    const latest = draftsRef.current
+    const idx = Math.min(activeIdx, Math.max(0, latest.length - 1))
+    const target = idx + delta
+    if (target < 0 || target >= latest.length) return
+    const next = [...latest]
+    ;[next[idx], next[target]] = [next[target]!, next[idx]!]
     keepFocus(target === 0 || target === next.length - 1)
-    onDraftsChange(next)
+    emitDrafts(next)
     setActiveIdx(target)
   }
 
@@ -257,18 +282,32 @@ export function CardStudio({
       setImageError('仅支持 PNG、JPEG 或 WebP 图片')
       return
     }
+    const targetId = current.id
+    const seq = (imageLoadSeq.current.get(targetId) ?? 0) + 1
+    imageLoadSeq.current.set(targetId, seq)
     const url = URL.createObjectURL(file)
     const img = new Image()
     img.onload = () => {
       URL.revokeObjectURL(url)
-      loadedImages.current.set(current.id, img)
+      if (imageLoadSeq.current.get(targetId) !== seq) return
+      const latest = draftsRef.current
+      const targetDraft = latest.find((d) => d.id === targetId)
+      if (!targetDraft) return
+      loadedImages.current.set(targetId, img)
       try {
-        const packed = convertImageElementToBwr(img, imgOpts)
-        updateCurrent({
-          imageHex: packed.imageHex,
-          red: packed.red,
-          text: current.text.trim() || file.name.replace(/\.[^.]+$/, ''),
-        })
+        const packed = convertImageElementToBwr(img, imgOptsRef.current)
+        emitDrafts(
+          latest.map((d) =>
+            d.id === targetId
+              ? {
+                  ...d,
+                  imageHex: packed.imageHex,
+                  red: packed.red,
+                  text: d.text.trim() || file.name.replace(/\.[^.]+$/, ''),
+                }
+              : d,
+          ),
+        )
         setImageError('')
       } catch (err) {
         setImageError((err as Error).message)

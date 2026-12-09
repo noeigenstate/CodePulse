@@ -37,12 +37,16 @@ export interface Review {
   versionId: string
   pluginId: string
   pluginName: string
+  livePluginName?: string | null
+  summary?: string
+  description?: string
   logoUrl: string | null
   version: string
   kind: PluginKind
   developer: string
   submittedAt: number
   cardCount: number | null
+  cards?: PluginCard[] | null
   endpoint: string | null
 }
 export interface Invite {

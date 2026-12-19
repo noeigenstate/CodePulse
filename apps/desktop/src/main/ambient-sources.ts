@@ -9,7 +9,7 @@ const list = (v: unknown): unknown[] => (Array.isArray(v) ? v : [])
 const score = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, v) : 0)
 export function xQuery(config: AmbientConfig, now: number): string {
   const from = '(' + config.accounts.map((a) => 'from:' + a).join(' OR ') + ')'
-  return config.provider === 'twitterapi'
+  return config.provider !== 'x'
     ? `${from} -filter:replies -filter:retweets min_faves:${Math.min(...config.accounts.map((a) => xMinimumLikes(config, a)), config.minLikes)} since_time:${Math.floor((now - 12 * 3600000) / 1000)}`
     : `${from} -is:reply -is:retweet`
 }
@@ -22,13 +22,16 @@ export async function collectX(
   if (!key || !config.accounts.length) return []
   const params = new URLSearchParams({ query: xQuery(config, now) })
   let body: Record<string, unknown>
-  if (config.provider === 'twitterapi') {
+  if (config.provider !== 'x') {
     params.set('queryType', 'Top')
+    const host = config.provider === 'blipbird' ? 'api.blipbird.com' : 'api.twitterapi.io'
     body = object(
-      await request('https://api.twitterapi.io/twitter/tweet/advanced_search?' + params, {
+      await request(`https://${host}/twitter/tweet/advanced_search?` + params, {
         'X-API-Key': key,
       }),
     )
+    if (body.status === 'error' || body.status === 'failed' || body.error)
+      throw new Error('X 数据源拒绝请求，请检查密钥或余额')
     if (!Array.isArray(body.tweets)) throw new Error('数据源返回格式异常')
   } else {
     params.set('max_results', '10')
@@ -46,11 +49,11 @@ export async function collectX(
       throw new Error('X 返回错误，请检查权限或余额')
   }
   const users = list(object(body.includes).users).map(object)
-  return list(config.provider === 'twitterapi' ? body.tweets : body.data).flatMap((raw) => {
+  return list(config.provider !== 'x' ? body.tweets : body.data).flatMap((raw) => {
     const t = object(raw),
       id = cleanText(t.id, 30)
     const author =
-      config.provider === 'twitterapi'
+      config.provider !== 'x'
         ? cleanText(object(t.author).userName, 15)
         : cleanText(users.find((u) => u.id === t.author_id)?.username, 15)
     const created = Date.parse(String(t.createdAt ?? t.created_at))

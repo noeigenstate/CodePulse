@@ -43,7 +43,7 @@ export function createAmbientRuntime(
   const holidaysPath = join(directory, 'calendar-holidays.json')
   const keys: Partial<Record<AmbientConfig['provider'], string>> = {}
   if (safeStorage.isEncryptionAvailable())
-    for (const provider of ['x', 'twitterapi'] as const) {
+    for (const provider of ['x', 'twitterapi', 'blipbird'] as const) {
       try {
         const encrypted = read(keysPath)[provider]
         if (typeof encrypted === 'string')
@@ -202,7 +202,7 @@ export function createAmbientRuntime(
       )
     },
     setKey(provider: AmbientConfig['provider'], key: unknown) {
-      if (provider !== 'x' && provider !== 'twitterapi') throw new Error('不支持的数据源')
+      if (provider !== 'x' && provider !== 'twitterapi' && provider !== 'blipbird') throw new Error('不支持的数据源')
       if (typeof key !== 'string' || key.length > 4096) throw new Error('密钥格式无效')
       if (!safeStorage.isEncryptionAvailable()) throw new Error('系统加密存储不可用，未保存密钥')
       const stored = read(keysPath)

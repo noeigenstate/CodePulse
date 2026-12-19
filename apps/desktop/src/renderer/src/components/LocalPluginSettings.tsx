@@ -183,11 +183,13 @@ export function LocalPluginSettings({ model }: { model: LocalPluginModel }): JSX
                         <select
                           value={draft.provider}
                           disabled={!draft.xEnabled}
-                          onChange={(e) =>
+                          onChange={(e) => {
+                            setKey('')
                             edit('provider', e.target.value as AmbientConfig['provider'])
-                          }
+                          }}
                         >
-                          <option value="twitterapi">TwitterAPI.io · 第三方按量付费</option>
+                          <option value="twitterapi">TwitterAPI.io · 已停服</option>
+                          <option value="blipbird">Blipbird · 第三方按量付费</option>
                           <option value="x">X 官方 API · 按量付费</option>
                         </select>
                       </label>

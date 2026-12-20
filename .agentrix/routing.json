@@ -1,0 +1,10 @@
+{
+  "format": "agentrix-routing",
+  "version": 1,
+  "roles": {
+    "orchestrator": {
+      "model": "gemini-4-neon",
+      "effort": "high"
+    }
+  }
+}

@@ -64,22 +64,24 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Offline status compilation failed.' }
         & (Join-Path $buildRoot $offlineExe)
         if ($LASTEXITCODE -ne 0) { throw 'Offline status regression failed.' }
-        $crispExe = 'test-red-crisp-' + $ndebug + '.exe'
-        & cl.exe /nologo /std:c11 /utf-8 /W4 /WX /D_CRT_SECURE_NO_WARNINGS `
-            /DCODEPULSE_QUIET_PAIR150_TRIAL=1 /DCODEPULSE_QUIET_RECT_TRIAL=1 /DCODEPULSE_QUIET_RED_CRISP_TRIAL=1 @defines `
-            ('/I' + (Join-Path $firmwareRoot 'tests/panel/include')) `
-            ('/I' + (Join-Path $firmwareRoot 'experiments/epd-quiet-probe/tests')) `
-            ('/I' + (Join-Path $firmwareRoot 'main')) ('/I' + (Join-Path $firmwareRoot 'tests/vendor/miniz')) `
-            ('/I' + (Join-Path $firmwareRoot 'tests')) `
-            (Join-Path $firmwareRoot 'tests/quiet/test_red_crisp.c') `
-            (Join-Path $firmwareRoot 'main/quiet_bwr_plan.c') `
-            (Join-Path $firmwareRoot 'main/quiet_dashboard.c') (Join-Path $firmwareRoot 'main/life_dashboard.c') `
-            (Join-Path $firmwareRoot 'main/display_text.c') (Join-Path $firmwareRoot 'main/epd_canvas.c') `
-            (Join-Path $firmwareRoot 'main/display_sync_policy.c') `
-            (Join-Path $firmwareRoot 'tests/vendor/miniz/miniz_tinfl.c') ('/Fe:' + $crispExe)
-        if ($LASTEXITCODE -ne 0) { throw 'Dynamic red crisp compilation failed.' }
-        & (Join-Path $buildRoot $crispExe)
-        if ($LASTEXITCODE -ne 0) { throw 'Dynamic red crisp regression failed.' }
+        foreach ($connectFirst in @(0, 1)) {
+            $crispExe = 'test-red-crisp-' + $ndebug + '-' + $connectFirst + '.exe'
+            & cl.exe /nologo /std:c11 /utf-8 /W4 /WX /D_CRT_SECURE_NO_WARNINGS `
+                /DCODEPULSE_QUIET_PAIR150_TRIAL=1 /DCODEPULSE_QUIET_RECT_TRIAL=1 /DCODEPULSE_QUIET_RED_CRISP_TRIAL=1 ("/DCODEPULSE_CONNECT_FIRST=" + $connectFirst) @defines `
+                ('/I' + (Join-Path $firmwareRoot 'tests/panel/include')) `
+                ('/I' + (Join-Path $firmwareRoot 'experiments/epd-quiet-probe/tests')) `
+                ('/I' + (Join-Path $firmwareRoot 'main')) ('/I' + (Join-Path $firmwareRoot 'tests/vendor/miniz')) `
+                ('/I' + (Join-Path $firmwareRoot 'tests')) `
+                (Join-Path $firmwareRoot 'tests/quiet/test_red_crisp.c') `
+                (Join-Path $firmwareRoot 'main/quiet_bwr_plan.c') `
+                (Join-Path $firmwareRoot 'main/quiet_dashboard.c') (Join-Path $firmwareRoot 'main/life_dashboard.c') `
+                (Join-Path $firmwareRoot 'main/display_text.c') (Join-Path $firmwareRoot 'main/epd_canvas.c') `
+                (Join-Path $firmwareRoot 'main/display_sync_policy.c') `
+                (Join-Path $firmwareRoot 'tests/vendor/miniz/miniz_tinfl.c') ('/Fe:' + $crispExe)
+            if ($LASTEXITCODE -ne 0) { throw 'Dynamic red crisp compilation failed.' }
+            & (Join-Path $buildRoot $crispExe)
+            if ($LASTEXITCODE -ne 0) { throw 'Dynamic red crisp regression failed.' }
+        }
     }
 } finally {
     Pop-Location

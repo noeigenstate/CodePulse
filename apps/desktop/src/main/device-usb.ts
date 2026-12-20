@@ -555,6 +555,21 @@ export function isCandidateDevicePort(
   return false
 }
 
+// Some Linux CDC ACM drivers support data transfer but reject modem-line
+// controls. bindings-cpp 13 may report EOPNOTSUPP only in the error text.
+export function isUnsupportedAcmControlError(
+  path: string,
+  error: unknown,
+  platform = process.platform,
+): boolean {
+  if (platform !== 'linux' || !/^\/dev\/ttyACM\d+$/.test(path) || !(error instanceof Error)) {
+    return false
+  }
+  const code = (error as NodeJS.ErrnoException).code
+  if (code) return code === 'EOPNOTSUPP' || code === 'ENOTSUP'
+  return /^(?:Error: )?Operation not supported, cannot set$/i.test(error.message)
+}
+
 class NodeSerialAdapter implements DeviceSerialAdapter {
   async list(): Promise<DeviceSerialPortInfo[]> {
     const { SerialPort } = await import('serialport')
@@ -583,6 +598,9 @@ class NodeSerialAdapter implements DeviceSerialAdapter {
         port.set({ dtr: false, rts: false }, (error) => (error ? reject(error) : resolve()))
       })
     } catch (error) {
+      // Leave the existing line state alone. The CP1 handshake still has to
+      // succeed before the application can identify or provision this device.
+      if (port.isOpen && isUnsupportedAcmControlError(path, error)) return port
       if (port.isOpen) {
         await new Promise<void>((resolve) => port.close(() => resolve()))
       }

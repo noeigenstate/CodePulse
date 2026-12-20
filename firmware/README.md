@@ -58,6 +58,11 @@ python tests/test_bitmap_fonts.py
 | 音频 | 默认关闭；禁止驱动的编译检查见 `scripts/build-audio-check.ps1`。V3 主板无 PSRAM 扬声器实机验证方案（`0.0.69-v3-nopsram-audio`，`CODEPULSE_V3_NO_PSRAM_AUDIO=ON`）见 [V3 实测记录](doc/V3-NOPSRAM-AUDIO-2026-11-29.md) |
 | 真实板最新记录 | 2026-11-05 **0.0.33-status-region-pair150** 已仅刷应用并校验；正常开机、USB/LAN 身份、Wi-Fi 与桌面连接通过；光学状态切换和红色性能另行验收 |
 
+在上述动态三色配置上另加 `CODEPULSE_CONNECT_FIRST=ON` 可构建无音频的
+`0.0.70-connect-first` 诊断版。每次开机先启动 USB 配网和联网服务，墨水屏保留原画面。
+松开开机键后短按一次功能键才会首次全刷，成功后恢复自动刷新。配网和状态变化不会提前触发首刷。
+全刷会记录 BUSY 的等待情况。若超时，仍会保护关机，不会自动重试。
+
 0.0.33-status 新增本地连接新鲜度提示：断线持续超过 3 秒，工作卡显示“离线”，
 保留任务名称；同一份状态重连也会恢复实时标签。此提示不修改主机任务状态、
 清理周期或注意力优先级。未知传感器的桌面预览仍显示目标任务状态。

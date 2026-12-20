@@ -16,6 +16,7 @@
 #include "codepulse_ui.h"
 #include "device_config.h"
 #include "display_sync_policy.h"
+#include "panel_start.h"
 #include "quiet_dashboard.h"
 #include "quiet_profile.h"
 #include "driver/gpio.h"
@@ -90,7 +91,15 @@ static void shutdown_safely(void);
 
 static void refresh_dashboard(
     epd_canvas_t *canvas, const codepulse_ui_model_t *model,
-    bool *display_ready, display_sync_policy_t *policy, bool manual) {
+    bool *display_ready, display_sync_policy_t *policy, panel_request_t request) {
+  if (!panel_request_allowed(s_quiet_display.initialized,
+                             s_quiet_display.faulted, request)) {
+    if (request == PANEL_STARTUP || request == PANEL_CONFIG_APPLIED) {
+      ESP_LOGI(TAG, "display deferred; short press to start first refresh");
+    }
+    return;
+  }
+  const bool manual = request == PANEL_CONFIG_APPLIED || request == PANEL_SHORT_PRESS;
   if (manual) s_manual_sync_pending = true;
   const int64_t now = esp_timer_get_time() / 1000;
   (void)display_sync_evaluate(policy, now, model);
@@ -104,20 +113,27 @@ static void refresh_dashboard(
   quiet_dashboard_result_t result = {0};
   if (err == ESP_OK) err = quiet_dashboard_update(&s_quiet_display, canvas, &target,
                                                 esp_timer_get_time() / 1000, &result);
-  ESP_LOGI(TAG, "dashboard mode=%s y=%u height=%u total=%" PRIu32
+  if (result.full) {
+    /* Full refresh returns only the total. Do not report zero-valued quiet
+     * metrics as BUSY observations for this path. */
+    ESP_LOGI(TAG, "dashboard mode=%s total=%" PRIu32 " result=%s",
+             result.red_full ? "red_full" : "clean_baseline",
+             result.timing.total_ms, esp_err_to_name(err));
+  } else {
+    ESP_LOGI(TAG, "dashboard mode=%s y=%u height=%u total=%" PRIu32
            " refresh=%" PRIu32 " busy=%d result=%s init=%" PRIu32
            " upload=%" PRIu32 " off=%" PRIu32 " busy_assert=%" PRIu32
            " busy_low=%" PRIu32 " x=%u width=%u",
-           result.red_full ? "red_full"
 #if defined(CODEPULSE_QUIET_RED_CRISP_TRIAL) && CODEPULSE_QUIET_RED_CRISP_TRIAL
-           : result.red_crisp ? "quiet_red_crisp"
+           result.red_crisp ? "quiet_red_crisp" :
 #endif
-           : result.full ? "clean_baseline" : result.changed ? EPD_QUIET_LOG_MODE : "unchanged",
+           result.changed ? EPD_QUIET_LOG_MODE : "unchanged",
            result.y, result.height, result.timing.total_ms, result.timing.refresh_ms,
            result.timing.busy_seen, esp_err_to_name(err), result.timing.init_ms,
            result.timing.upload_ms, result.timing.off_ms,
            result.timing.busy_assert_ms, result.timing.busy_low_ms,
-           result.timing.x, result.full ? BOARD_EPD_WIDTH : result.timing.width);
+           result.timing.x, result.timing.width);
+  }
   display_sync_record_attempt(policy, esp_timer_get_time() / 1000, &target, err == ESP_OK);
   if (err != ESP_OK) {
     /* Optical OLD may be wrong, and HV shutdown may have failed. Stop instead
@@ -303,6 +319,7 @@ static void button_monitor_task(void *argument) {
 #endif
       xTaskNotify(application_task, APP_NOTIFY_BUTTON_SHORT, eSetBits);
     } else if (event == BUTTON_EVENT_LONG_PRESS) {
+      ESP_LOGI(TAG, "3-second shutdown hold accepted");
       xTaskNotify(application_task, APP_NOTIFY_BUTTON_LONG, eSetBits);
     }
     vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
@@ -311,9 +328,9 @@ static void button_monitor_task(void *argument) {
 
 static void shutdown_safely(void) {
   codepulse_audio_stop();
-  ESP_LOGI(TAG, "3-second shutdown hold accepted; status LED is off");
   power_session_clear();
   board_status_led_set(false);
+  ESP_LOGI(TAG, "shutting down; status LED is off");
 
   const esp_err_t buzzer_err = buzzer_stop();
   if (buzzer_err != ESP_OK) {
@@ -776,17 +793,17 @@ void app_main(void) {
   display_sync_policy_t display_sync = {0};
   int64_t last_sample_ms = esp_timer_get_time() / 1000;
   bool display_ready = false;
-  refresh_dashboard(&canvas, &model, &display_ready, &display_sync, false);
+  refresh_dashboard(&canvas, &model, &display_ready, &display_sync, PANEL_STARTUP);
 
   uint32_t notifications = 0;
   xTaskNotifyWait(0, UINT32_MAX, &notifications, 0);
   if ((notifications & APP_NOTIFY_BUTTON_LONG) != 0) {
     shutdown_safely();
   }
-  if ((notifications & APP_NOTIFY_BUTTON_SHORT) != 0) {
+  if (display_ready && (notifications & APP_NOTIFY_BUTTON_SHORT) != 0) {
     ESP_LOGW(TAG, "short press during initial refresh was ignored");
+    notifications &= ~APP_NOTIFY_BUTTON_SHORT;
   }
-  notifications &= APP_NOTIFY_CONFIG_UPDATED;
 
   for (;;) {
     if (notifications == 0 &&
@@ -807,6 +824,10 @@ void app_main(void) {
         battery_valid = read_battery_sample(&battery_ready, &battery);
         last_sample_ms = sample_now;
       }
+      if (!panel_request_allowed(s_quiet_display.initialized,
+                                 s_quiet_display.faulted, PANEL_STATUS_CHANGE)) {
+        continue;
+      }
       model = make_dashboard_model(
           &sample, sample_valid, &battery, battery_valid, &remote_status,
           server_reachable);
@@ -817,7 +838,7 @@ void app_main(void) {
       }
       ESP_LOGI(TAG, "dashboard sync requested reason=%s revision=%s",
                display_sync_reason_name(refresh_reason), remote_status.revision);
-      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, false);
+      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, PANEL_STATUS_CHANGE);
       notifications = 0;
       xTaskNotifyWait(0, UINT32_MAX, &notifications, 0);
       if ((notifications & APP_NOTIFY_BUTTON_LONG) != 0) {
@@ -841,6 +862,10 @@ void app_main(void) {
         notifications &= ~APP_NOTIFY_CONFIG_UPDATED;
         continue;
       }
+      /* Keep an explicit first-refresh request across a concurrent CP1
+       * update. Configuration alone must never turn the panel on. */
+      const uint32_t pending_press =
+          display_ready ? 0 : (notifications & APP_NOTIFY_BUTTON_SHORT);
       ESP_LOGI(TAG, "app provisioning update received; applying network "
                     "configuration");
       codepulse_discovery_stop();
@@ -868,17 +893,18 @@ void app_main(void) {
           &sample, sample_valid, &battery, battery_valid, &remote_status,
           server_reachable);
 
-      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, true);
+      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, PANEL_CONFIG_APPLIED);
 
       notifications = 0;
       xTaskNotifyWait(0, UINT32_MAX, &notifications, 0);
+      notifications |= pending_press;
       if ((notifications & APP_NOTIFY_BUTTON_LONG) != 0) {
         shutdown_safely();
       }
-      if ((notifications & APP_NOTIFY_BUTTON_SHORT) != 0) {
+      if (display_ready && (notifications & APP_NOTIFY_BUTTON_SHORT) != 0) {
         ESP_LOGW(TAG, "short press during provisioning refresh was ignored");
+        notifications &= ~APP_NOTIFY_BUTTON_SHORT;
       }
-      notifications &= APP_NOTIFY_CONFIG_UPDATED;
       continue;
     }
 
@@ -897,7 +923,14 @@ void app_main(void) {
           &sample, sample_valid, &battery, battery_valid, &remote_status,
           server_reachable);
 
-      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, true);
+      /* A long press or a configuration update can arrive during the network
+       * call above. Do not start a slow first refresh ahead of either. */
+      if (!display_ready && xTaskNotifyWait(0, UINT32_MAX, &notifications, 0) == pdTRUE &&
+          (notifications & (APP_NOTIFY_BUTTON_LONG | APP_NOTIFY_CONFIG_UPDATED))) {
+        notifications |= APP_NOTIFY_BUTTON_SHORT;
+        continue;
+      }
+      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, PANEL_SHORT_PRESS);
 
       notifications = 0;
       xTaskNotifyWait(0, UINT32_MAX, &notifications, 0);

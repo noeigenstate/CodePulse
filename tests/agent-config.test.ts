@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, readFile, writeFile } from 'node:fs/promises'
+import { execFileSync } from 'node:child_process'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -641,4 +642,57 @@ test('Codex TOML [features] with inline comment is updated in place without dupl
   assert.equal((afterCleanup.match(/^\[\s*features\s*\]/gm) ?? []).length, 1)
   assert.match(afterCleanup, /^hooks = false$/m)
   assert.match(afterCleanup, /^other = 1$/m)
+})
+
+test('stable hook launchers survive unmounted AppImage paths via cached runtime copy', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'codepulse-agent-appimage-'))
+  const mountRoot = join(home, 'tmp-mount-CodePulse', 'resources', 'codepulse-hooks')
+  const hookBinDir = join(mountRoot, 'bin')
+  try {
+    await mkdir(hookBinDir, { recursive: true })
+    await mkdir(join(mountRoot, 'lib'), { recursive: true })
+    await writeFile(join(mountRoot, 'package.json'), '{"type":"module"}\n')
+    await writeFile(
+      join(mountRoot, 'lib', 'marker.js'),
+      'export const answer = (event) => ({ decision: event === "PreToolUse" ? "allow" : "ok" })\n',
+    )
+    await writeFile(
+      join(hookBinDir, 'antigravity-hook.js'),
+      'import { answer } from "../lib/marker.js"\nprocess.stdout.write(JSON.stringify(answer(process.argv[2])) + "\\n")\n',
+    )
+
+    await configureAgents({ homeDir: home, hookBinDir })
+    // Simulate AppImage exit unmounting the ephemeral /tmp/.mount_* directory.
+    await rm(mountRoot, { recursive: true, force: true })
+
+    const launcher = join(home, '.codepulse', 'hooks', 'bin', 'antigravity-hook.js')
+    const out = execFileSync(process.execPath, [launcher, 'PreToolUse'], { encoding: 'utf8' })
+    assert.deepEqual(JSON.parse(out), { decision: 'allow' })
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
+test('stable hook launchers fail open when both hookBinDir and cached runtime are absent', async () => {
+  const home = await mkdtemp(join(tmpdir(), 'codepulse-agent-missing-target-'))
+  try {
+    await configureAgents({ homeDir: home, hookBinDir: join(home, 'missing', 'bin') })
+    const antigravity = join(home, '.codepulse', 'hooks', 'bin', 'antigravity-hook.js')
+    const claude = join(home, '.codepulse', 'hooks', 'bin', 'claude-hook.js')
+
+    const preTool = execFileSync(process.execPath, [antigravity, 'PreToolUse'], {
+      encoding: 'utf8',
+    })
+    assert.deepEqual(JSON.parse(preTool), { decision: 'allow' })
+
+    const preInvoke = execFileSync(process.execPath, [antigravity, 'PreInvocation'], {
+      encoding: 'utf8',
+    })
+    assert.deepEqual(JSON.parse(preInvoke), {})
+
+    const claudeOut = execFileSync(process.execPath, [claude], { encoding: 'utf8' })
+    assert.equal(claudeOut, '')
+  } finally {
+    await rm(home, { recursive: true, force: true })
+  }
 })

@@ -22,6 +22,7 @@
 #include "../../main/epd_ssd1683.c"
 #include "display_sync_policy.h"
 #include "display_text.h"
+#include "panel_start.h"
 #include "quiet_dashboard.h"
 
 #define FRAME_BYTES EPD_CANVAS_BUFFER_SIZE
@@ -479,8 +480,23 @@ static void test_dashboard_integration(void) {
   quiet_dashboard_result_t res;
   codepulse_ui_model_t m = sample_model();
 
-  /* Boot: clean baseline with no red. */
+  /* Until the first successful baseline, only a physical short press can
+   * open the display in the connect-first build. Provisioning is not one. */
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  const bool automatic_start = false;
+#else
+  const bool automatic_start = true;
+#endif
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_STARTUP) == automatic_start);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_CONFIG_APPLIED) == automatic_start);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_STATUS_CHANGE) == automatic_start);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_SHORT_PRESS));
+
+  /* First refresh: clean baseline with no red. */
   CHECK(quiet_dashboard_update(&state, &c, &m, 0, &res) == ESP_OK);
+  CHECK(state.initialized);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_CONFIG_APPLIED));
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_STATUS_CHANGE));
   CHECK(res.full && !res.red_full && !res.red_crisp && res.changed);
   CHECK(clean_drives == 1u && bwr_drives == 0u && quiet_bw_drives == 0u);
 
@@ -546,6 +562,9 @@ static void test_dashboard_integration(void) {
   m.threads[0].level = CODEPULSE_LEVEL_ACTION;
   CHECK(quiet_dashboard_update(&state, &c, &m, 7000, &res) == ESP_ERR_TIMEOUT);
   CHECK(state.faulted);
+  CHECK(!panel_request_allowed(state.initialized, state.faulted, PANEL_STATUS_CHANGE));
+  CHECK(!panel_request_allowed(state.initialized, state.faulted, PANEL_CONFIG_APPLIED));
+  CHECK(!panel_request_allowed(state.initialized, state.faulted, PANEL_SHORT_PRESS));
   CHECK(!memcmp(state.previous, saved_prev, FRAME_BYTES) &&
         !memcmp(state.previous_red, saved_prev_red, FRAME_BYTES));
   CHECK(quiet_dashboard_update(&state, &c, &m, 8000, &res) == ESP_ERR_INVALID_STATE);

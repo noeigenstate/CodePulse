@@ -7,6 +7,7 @@ import {
   Cp1LineDecoder,
   DeviceProvisioningFailure,
   DeviceUsbManager,
+  isUnsupportedAcmControlError,
   type DeviceSerialAdapter,
   type DeviceSerialConnection,
   type DeviceSerialPortInfo,
@@ -14,6 +15,22 @@ import {
 
 const DEVICE_ID = 'codepulse-a4cb8fc3a698'
 const PORT_PATH = '/dev/cu.usbmodem1101'
+
+test('only unsupported Linux ACM control signals can fall back to a CP1 handshake', () => {
+  const path = '/dev/ttyACM0'
+  const error = new Error('Error: Operation not supported, cannot set')
+  assert.equal(isUnsupportedAcmControlError(path, error, 'linux'), true)
+  const coded = Object.assign(new Error('ioctl failed'), { code: 'EOPNOTSUPP' })
+  assert.equal(isUnsupportedAcmControlError('/dev/ttyACM12', coded, 'linux'), true)
+  assert.equal(isUnsupportedAcmControlError('/dev/ttyUSB0', error, 'linux'), false)
+  assert.equal(isUnsupportedAcmControlError(path, error, 'darwin'), false)
+  assert.equal(isUnsupportedAcmControlError(path, new Error('Device disconnected'), 'linux'), false)
+  assert.equal(isUnsupportedAcmControlError(path, { message: error.message }, 'linux'), false)
+  assert.equal(
+    isUnsupportedAcmControlError(path, Object.assign(error, { code: 'EIO' }), 'linux'),
+    false,
+  )
+})
 
 test('CP1 decoder handles fragmented frames and ignores logs or oversized lines', () => {
   const decoder = new Cp1LineDecoder()

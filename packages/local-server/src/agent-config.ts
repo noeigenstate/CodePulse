@@ -1,4 +1,4 @@
-import { access, chmod, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
+import { access, chmod, cp, mkdir, readFile, rename, stat, unlink, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
@@ -119,10 +119,16 @@ export async function publishStableHookLaunchers(
 ): Promise<string> {
   const home = options.homeDir ?? homedir()
   const stableBin = join(home, '.codepulse', 'hooks', 'bin')
+  const hooksPkgPath = join(home, '.codepulse', 'hooks', 'package.json')
+  const runtimeCopyRoot = join(home, '.codepulse', 'hooks', 'runtime')
   const runtimePath = join(home, '.codepulse', 'hook-runtime.json')
   const realBin = options.hookBinDir
 
   await mkdir(stableBin, { recursive: true })
+  const hooksPkgContent = '{"type":"module"}\n'
+  if ((await readTextIfExists(hooksPkgPath)) !== hooksPkgContent) {
+    await writeText(hooksPkgPath, hooksPkgContent)
+  }
   const existingRuntime = await readTextIfExists(runtimePath)
   let runtimeMatches = false
   if (existingRuntime) {
@@ -132,6 +138,13 @@ export async function publishStableHookLaunchers(
     } catch {
       runtimeMatches = false
     }
+  }
+  const runtimeCopyExists = await access(join(runtimeCopyRoot, 'bin')).then(
+    () => true,
+    () => false,
+  )
+  if (!runtimeMatches || !runtimeCopyExists) {
+    await syncHookRuntimeCopy(realBin, runtimeCopyRoot)
   }
   if (!runtimeMatches) {
     await writeText(
@@ -160,6 +173,41 @@ export async function publishStableHookLaunchers(
   return stableBin
 }
 
+/**
+ * Mirror the standalone hook scripts (`bin/`, `lib/`, `package.json`) into
+ * `~/.codepulse/hooks/runtime/` so ephemeral mounts (such as Linux AppImage's
+ * `/tmp/.mount_*`) never leave CLI hooks broken after the app exits.
+ */
+async function syncHookRuntimeCopy(realBin: string, runtimeRoot: string): Promise<void> {
+  try {
+    await access(realBin)
+  } catch {
+    return
+  }
+  const sourceRoot = dirname(realBin)
+  const runtimeBin = join(runtimeRoot, 'bin')
+  try {
+    await mkdir(runtimeBin, { recursive: true })
+    await cp(realBin, runtimeBin, { recursive: true, force: true })
+    const sourceLib = join(sourceRoot, 'lib')
+    try {
+      await access(sourceLib)
+      await cp(sourceLib, join(runtimeRoot, 'lib'), { recursive: true, force: true })
+    } catch {
+      // Optional lib/ directory (e.g. minimal custom hookBinDir in tests).
+    }
+    const sourcePkg = join(sourceRoot, 'package.json')
+    try {
+      await access(sourcePkg)
+      await cp(sourcePkg, join(runtimeRoot, 'package.json'), { force: true })
+    } catch {
+      await writeText(join(runtimeRoot, 'package.json'), '{"type":"module"}\n')
+    }
+  } catch {
+    // Best effort: the launcher still fails open if neither copy is readable.
+  }
+}
+
 const HOOK_LAUNCHER_NAMES = [
   'claude-hook.js',
   'claude-statusline.js',
@@ -173,29 +221,41 @@ const HOOK_LAUNCHER_NAMES = [
 function buildHookLauncherScript(scriptName: string): string {
   // Self-contained: runtime lives at ~/.codepulse/hook-runtime.json next to hooks/.
   // Resolve relative to this file so tests can use an isolated homeDir.
+  const failOpen =
+    scriptName === 'antigravity-hook.js'
+      ? `const event = process.argv[2]
+const fallbackResponse = event === 'PreToolUse' || event === 'Stop' ? { decision: 'allow' } : {}
+process.stdout.write(JSON.stringify(fallbackResponse) + '\\n')
+process.exit(0)`
+      : `process.exit(0)`
   return `#!/usr/bin/env node
 import { spawn } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const runtimePath = join(here, '..', '..', 'hook-runtime.json')
+const failOpen = () => {
+  ${failOpen.split('\n').join('\n  ')}
+}
 let hookBinDir
 try {
   hookBinDir = JSON.parse(readFileSync(runtimePath, 'utf8')).hookBinDir
 } catch {
-  console.error('[codepulse] missing hook-runtime.json — open CodePulse once to repair hooks')
-  process.exit(0)
+  hookBinDir = undefined
 }
-const target = join(String(hookBinDir), ${JSON.stringify(scriptName)})
+const primary = hookBinDir ? join(String(hookBinDir), ${JSON.stringify(scriptName)}) : ''
+const cached = join(here, '..', 'runtime', 'bin', ${JSON.stringify(scriptName)})
+const target = primary && existsSync(primary) ? primary : existsSync(cached) ? cached : ''
+if (!target) failOpen()
 // inherit: forward Claude's statusline stdin JSON + stdout status text.
 // (Windows pipe+exit races can assert in libuv; inherit is reliable here.)
 const child = spawn(process.execPath, [target, ...process.argv.slice(2)], {
   stdio: 'inherit',
   windowsHide: true,
 })
-child.on('error', () => process.exit(0))
+child.on('error', () => failOpen())
 child.on('exit', (code, signal) => {
   if (signal) process.exit(0)
   process.exit(code ?? 0)

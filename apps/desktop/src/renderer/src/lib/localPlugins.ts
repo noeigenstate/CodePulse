@@ -1,4 +1,5 @@
 import {
+  ambientPluginEnabled,
   petProfile,
   type AmbientCard,
   type AmbientConfig,
@@ -9,7 +10,6 @@ import {
 import { cardCategory, categoryProblem, type AmbientCategory } from './ambientStatus.js'
 import { yuanbaoRowError } from './yuanbaoStatus.js'
 import { needsPluginSetup } from './pluginPresentation.js'
-import { lifeRowOn, lifeTripleOf } from './yuanbaoRows.js'
 
 export type Category = Exclude<AmbientCategory, 'plugin'>
 export type YuanbaoCategory = 'life' | 'tools' | 'holiday' | 'headlines'
@@ -42,14 +42,9 @@ export const RULE_FLAG: Partial<
   news: 'newsEnabled',
 }
 
+/** The row switch state; 「我的图片与便签」 has no switch, so its row is never "on". */
 export function localPluginEnabled(id: Category, config: AmbientConfig): boolean {
-  if (id === 'life') return lifeRowOn(lifeTripleOf(config.yuanbao))
-  if (id === 'tools') return config.yuanbao.toolsEnabled
-  if (id === 'holiday') return config.yuanbao.holidayEnabled
-  if (id === 'headlines') return config.yuanbao.newsEnabled
-  if (id === 'social') return config.xEnabled || config.memeEnabled
-  const flag = RULE_FLAG[id]
-  return flag ? config[flag] : false
+  return id !== 'local' && ambientPluginEnabled(id, config)
 }
 
 export function localPluginRows(snapshot: AmbientSnapshot | undefined, config: AmbientConfig) {

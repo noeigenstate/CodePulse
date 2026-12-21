@@ -13,7 +13,7 @@ import { readJsonObjectForUpdate } from './secret-file.js'
 
 export function createAssistantRuntime(
   directory: string,
-  deps: Pick<AssistantDependencies, 'changed' | 'notify' | 'automaticAllowed'>,
+  deps: Pick<AssistantDependencies, 'changed' | 'notify' | 'automaticAllowed' | 'pinned'>,
 ) {
   mkdirSync(directory, { recursive: true })
   const settingsPath = join(directory, 'assistant-settings.json'),

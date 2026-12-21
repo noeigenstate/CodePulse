@@ -879,9 +879,9 @@ void codepulse_remote_apply(const codepulse_remote_status_t *remote,
      * Do not reinterpret a retained, read terminal state as a fresh alert. */
     if (host_levels) attention = false;
     for (size_t i = 0; i < remote->thread_count; i++)
-      if (codepulse_thread_level(&remote->threads[i]) >=
-          (remote->ambient.manual ? CODEPULSE_LEVEL_ACTION : CODEPULSE_LEVEL_NOTICE)) attention = true;
-    if (remote->ambient.id[0] && !attention) {
+      if (codepulse_thread_level(&remote->threads[i]) >= CODEPULSE_LEVEL_NOTICE) attention = true;
+    /* An explicit user display (temporary or pinned) is never hidden by an alert. */
+    if (remote->ambient.id[0] && (remote->ambient.manual || !attention)) {
       model->ambient = &remote->ambient;
       memcpy(model->ambient_id, remote->ambient.id, sizeof(model->ambient_id));
     }

@@ -22,6 +22,8 @@ export interface InkStatusInput {
   ambientTemporary: { title: string; until: number } | null
   assistantUntil: number
   ambientPausedReason: string
+  /** Why a pinned plugin shows nothing ('' or absent when it shows a card). */
+  pinnedProblem?: string
   nextAutoAt?: number | null
 }
 
@@ -46,9 +48,21 @@ export function computeInkStatus(input: InkStatusInput): InkScreenStatus {
     ? { kind, title: inkCardTitle(card), id: card.id }
     : { kind: 'work' }
   let slotNote = ''
-  if (temporary && showing.kind === 'work') slotNote = '授权或异常提醒优先，临时展示暂停'
-  else if (!temporary && current === 'ambient' && showing.kind === 'work') {
-    slotNote = `桌边内容时段：${input.ambientPausedReason || '暂无可展示内容'}，暂显示工作画面`
+  if (temporary && showing.kind === 'work') slotNote = '临时展示暂未生效，暂显示工作画面'
+  else if (
+    !temporary &&
+    plan.mode === 'cycle' &&
+    current === 'ambient' &&
+    showing.kind === 'work'
+  ) {
+    slotNote = `插件内容时段：${input.ambientPausedReason || '暂无可展示内容'}，暂显示工作画面`
+  } else if (
+    !temporary &&
+    plan.mode === 'single' &&
+    showing.kind === 'work' &&
+    input.pinnedProblem
+  ) {
+    slotNote = `${input.pinnedProblem}，暂显示工作画面`
   }
   return {
     connection: !input.serverEnabled
@@ -60,6 +74,7 @@ export function computeInkStatus(input: InkStatusInput): InkScreenStatus {
     showing,
     temporary,
     mode: plan.mode,
+    fixed: plan.fixed,
     current,
     next:
       plan.mode === 'cycle' && plan.items.length > 1

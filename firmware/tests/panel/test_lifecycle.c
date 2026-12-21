@@ -1,13 +1,27 @@
 /* Execute the real complete panel driver against a transport/controller model.
  * This verifies lifecycle and transmitted pixels, not electrophoretic optics. */
 #include <assert.h>
+#include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <string.h>
 #include "panel_host.h"
+
+static char busy_log[128];
+static unsigned busy_reports;
+static void capture_info(const char *format, ...) {
+  if (strncmp(format, "full BUSY ", 10) != 0) return;
+  ++busy_reports;
+  va_list args;
+  va_start(args, format);
+  vsnprintf(busy_log, sizeof(busy_log), format, args);
+  va_end(args);
+}
+#undef ESP_LOGI
+#define ESP_LOGI(tag, ...) capture_info(__VA_ARGS__)
 #include "../../main/epd_ssd1683.c"
 
-static int64_t fake_us, busy_until;
+static int64_t fake_us, busy_until, refresh_busy_us;
 static int dc, resets, spi_calls, fail_at, clean_drives, quiet_drives, power_offs;
 static uint8_t command, psr, calibration_marker;
 static size_t window_offset, cursor, window_size, window_row_bytes=50;
@@ -58,7 +72,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev,spi_transaction_t 
           }
         }
       }
-      busy_until=fake_us+130000;
+      busy_until=fake_us+refresh_busy_us;
     }
     return ESP_OK;
   }
@@ -86,6 +100,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev,spi_transaction_t 
 }
 static void cold(void) {
   fake_us=busy_until=0;dc=resets=spi_calls=fail_at=clean_drives=quiet_drives=power_offs=0;
+  refresh_busy_us=130000;busy_reports=0;busy_log[0]='\0';
   psr=0x0F;calibration_marker=0;window_offset=0;window_size=15000;window_row_bytes=50;compare_pixels=false;
   s_spi=NULL;s_epd_baseline_valid=false;
   memset(black,0xAA,sizeof(black));memset(red,255,sizeof(red));
@@ -98,7 +113,33 @@ static void baseline(void) {
   assert(s_epd_baseline_valid && resets==1 && clean_drives==1 && power_offs==1);
   assert(calibration_marker==0x51);
 }
+
+static void test_first_refresh_busy(void) {
+  uint32_t duration;
+  cold();
+  baseline();
+  assert(busy_reports==1);
+  assert(strcmp(busy_log,"full BUSY samples=2 first_low_ms=20 last_sample_ms=40 last_level=1")==0);
+
+  cold();
+  refresh_busy_us=0;
+  assert(epd_ssd1683_refresh(&canvas,&duration)==ESP_ERR_INVALID_RESPONSE);
+  assert(!s_epd_baseline_valid && clean_drives==1 && power_offs==1);
+  assert(busy_reports==1 && strstr(busy_log,"first_low_ms=-1 ") && strstr(busy_log,"last_level=1"));
+  assert(duration>=1000 && duration<2000);
+
+  cold();
+  refresh_busy_us=60000000;
+  assert(epd_ssd1683_refresh(&canvas,&duration)==ESP_ERR_TIMEOUT);
+  assert(!s_epd_baseline_valid && clean_drives==1 && power_offs==0);
+  assert(busy_reports==1 && strstr(busy_log,"first_low_ms=20 ") && strstr(busy_log,"last_level=0"));
+  assert(duration>=30000 && duration<31000);
+  const int before=spi_calls;
+  assert(epd_ssd1683_deep_sleep()==ESP_ERR_INVALID_STATE && spi_calls==before);
+}
+
 int main(void) {
+  test_first_refresh_busy();
   epd_quiet_metrics_t m;
   cold();
   assert(epd_quiet_refresh(&canvas,previous,sizeof(previous),96,40,&m)==ESP_ERR_INVALID_STATE);

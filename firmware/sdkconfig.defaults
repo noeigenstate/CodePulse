@@ -25,6 +25,9 @@ CONFIG_ESPTOOLPY_AFTER_NORESET=y
 CONFIG_COMPILER_OPTIMIZATION_DEBUG=y
 CONFIG_LOG_DEFAULT_LEVEL_INFO=y
 CONFIG_ESP_BROWNOUT_DET=y
+# USB-only boards (no battery) have a ~470 mA input limit shared with the
+# charger; cap PHY calibration and TX at 10 dBm so Wi-Fi start stays inside it.
+CONFIG_ESP_PHY_MAX_WIFI_TX_POWER=10
 
 # UTF-8 multi-thread display model and bounded JSON parser stack.
 CONFIG_ESP_MAIN_TASK_STACK_SIZE=32768

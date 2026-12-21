@@ -1,5 +1,7 @@
 import {
   DISPLAY_AGENT_TYPES,
+  isInkCycleInterval,
+  isInkPinTarget,
   normalizeDeviceDisplay,
   normalizeInkPlan,
   type DeviceDisplayConfig,
@@ -23,10 +25,10 @@ function validateRequest(request: unknown): InkApplyRequest {
   const feature = (value: unknown) => value === 'work' || value === 'ambient' || value === 'todos'
   if (
     !['single', 'cycle'].includes(plan.mode as string) ||
-    !feature(plan.fixed) ||
+    !(isInkPinTarget(plan.fixed) || feature(plan.fixed)) ||
     !Array.isArray(plan.items) ||
     !plan.items.every(feature) ||
-    ![5, 10, 15, 30].includes(plan.intervalMinutes as number)
+    !isInkCycleInterval(plan.intervalMinutes)
   ) {
     throw new Error('节目单格式无效')
   }

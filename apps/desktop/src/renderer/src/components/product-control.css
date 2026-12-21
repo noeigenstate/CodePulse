@@ -113,3 +113,11 @@
 .hud-preview button { pointer-events:none; }
 .hud-preview .project-deck-item.is-running { animation:none; }
 
+.ink-playback { display:grid; gap:10px; margin-top:16px; }
+.ink-playback .ink-playback-select { margin-top:0; }
+.ink-playback-detail { display:flex; align-items:center; gap:8px; font-size:13px; color:var(--ink-700); }
+.ink-playback-detail > span:first-child { flex:none; min-width:2em; }
+.ink-playback-detail .ink-playback-select { flex:1; min-width:0; }
+.ink-playback-hint { margin:0; font-size:12px; line-height:1.5; color:var(--ink-500, var(--ink-700)); }
+.ink-playback-hint .product-link-button { padding:0; border:0; background:none; color:var(--accent, #2563eb); font:inherit; cursor:pointer; text-decoration:underline; }
+.ink-playback-detail input { width:72px; min-height:36px; padding:4px 8px; border:1px solid var(--line); border-radius:6px; background:var(--surface-solid); color:var(--ink); font-size:13px; }

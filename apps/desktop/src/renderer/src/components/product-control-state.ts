@@ -1,21 +1,68 @@
-import type { DeviceDisplayConfig, InkCycleInterval, InkDisplayPlan } from '@codepulse/shared'
+import {
+  INK_CYCLE_MAX_MINUTES,
+  INK_CYCLE_MIN_MINUTES,
+  inkPinPlugin,
+  isInkPinTarget,
+  type DeviceDisplayConfig,
+  type InkDisplayMode,
+  type InkDisplayPlan,
+} from '@codepulse/shared'
 
-export type InkPlanChoice = 'fixed' | '5' | '10' | '15' | '30'
-
-export function inkPlanChoice(plan: InkDisplayPlan): InkPlanChoice {
-  return plan.mode === 'single' ? 'fixed' : (String(plan.intervalMinutes) as InkPlanChoice)
+/** Switching mode keeps the other mode's settings, so switching back restores them. */
+export function selectInkMode(plan: InkDisplayPlan, mode: string): InkDisplayPlan {
+  return mode === 'single' || mode === 'cycle' ? { ...plan, mode: mode as InkDisplayMode } : plan
 }
 
-/** The select changes playback only; fixed work retains the user's next cycle configuration. */
-export function selectInkPlan(plan: InkDisplayPlan, choice: string): InkDisplayPlan {
-  if (choice === 'fixed') return { ...plan, mode: 'single', fixed: 'work' }
-  if (!['5', '10', '15', '30'].includes(choice)) return plan
-  return {
-    ...plan,
-    mode: 'cycle',
-    fixed: 'work',
-    intervalMinutes: Number(choice) as InkCycleInterval,
-  }
+function intervalFrom(input: string | number): number | undefined {
+  const value = Math.round(Number(input))
+  if (!Number.isFinite(value) || String(input).trim() === '') return undefined
+  return Math.min(INK_CYCLE_MAX_MINUTES, Math.max(INK_CYCLE_MIN_MINUTES, value))
+}
+
+/** Whole minutes typed by the user; out-of-range values are clamped, non-numbers ignored. */
+export function setInkInterval(plan: InkDisplayPlan, input: string | number): InkDisplayPlan {
+  const intervalMinutes = intervalFrom(input)
+  return intervalMinutes === undefined ? plan : { ...plan, mode: 'cycle', intervalMinutes }
+}
+
+/** The same minutes, as the pace at which a pinned plugin steps through its cards. */
+export function setInkPinInterval(plan: InkDisplayPlan, input: string | number): InkDisplayPlan {
+  const intervalMinutes = intervalFrom(input)
+  return intervalMinutes === undefined ? plan : { ...plan, mode: 'single', intervalMinutes }
+}
+
+export function setInkPin(plan: InkDisplayPlan, target: string): InkDisplayPlan {
+  return isInkPinTarget(target) ? { ...plan, mode: 'single', fixed: target } : plan
+}
+
+/** First level of 指定显示: a page of its own, or one plugin. */
+export type InkPinKind = 'work' | 'todos' | 'plugin'
+export function inkPinKind(plan: InkDisplayPlan): InkPinKind {
+  return inkPinPlugin(plan.fixed) ? 'plugin' : plan.fixed === 'todos' ? 'todos' : 'work'
+}
+
+/**
+ * Choosing 「插件」 keeps the pinned plugin when there is one, else pins the first plugin that is
+ * on. With none on the plan is unchanged and the page explains where to turn one on.
+ */
+export function setInkPinKind(
+  plan: InkDisplayPlan,
+  kind: string,
+  plugins: readonly string[],
+): InkDisplayPlan {
+  if (kind === 'work' || kind === 'todos') return setInkPin(plan, kind)
+  if (kind !== 'plugin') return plan
+  if (inkPinPlugin(plan.fixed)) return { ...plan, mode: 'single' }
+  return plugins[0] ? setInkPin(plan, plugins[0]) : plan
+}
+
+/** Pets and the calendar are one card; other pinned plugins step through their cards. */
+export function inkPinRotates(plan: Pick<InkDisplayPlan, 'fixed'>): boolean {
+  const plugin = inkPinPlugin(plan.fixed)
+  return (
+    Boolean(plugin) &&
+    !(plugin!.source === 'local' && (plugin!.id === 'pet' || plugin!.id === 'calendar'))
+  )
 }
 
 export function inkControlChanges(
@@ -29,7 +76,9 @@ export function inkControlChanges(
       (item) => plan.items.includes(item) !== savedPlan.items.includes(item),
     ),
     ...(plan.mode !== savedPlan.mode ||
-    (plan.mode === 'cycle' && plan.intervalMinutes !== savedPlan.intervalMinutes)
+    ((plan.mode === 'cycle' || inkPinRotates(plan)) &&
+      plan.intervalMinutes !== savedPlan.intervalMinutes) ||
+    (plan.mode === 'single' && plan.fixed !== savedPlan.fixed)
       ? ['playback']
       : []),
     ...(savedDisplay && JSON.stringify(display) !== JSON.stringify(savedDisplay)

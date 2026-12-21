@@ -467,7 +467,7 @@ test('production IPC previews are local and original-post links cannot be replac
   assert.deepEqual(opened, [card().url])
 })
 
-test('manual selection works while auto is off or busy, but shared HUD attention wins', async () => {
+test('manual selection works while auto is off, busy or alerting, and is never paused by attention', async () => {
   const f = fixture({ state: 'THINKING' })
   f.service.configure({ ...config, enabled: false })
   const local = f.service.addPersonal('note', '今晚读完这一页')
@@ -486,20 +486,16 @@ test('manual selection works while auto is off or busy, but shared HUD attention
   f.service.showManual(local.id)
   assert.equal(f.service.current()?.id, local.id, 'manual replay ignores automatic dedupe')
   f.state('WAITING_PERMISSION')
-  assert.throws(() => f.service.showManual(local.id), /先处理 Agent/)
-  assert.equal(f.service.current(), undefined)
+  f.service.showManual(local.id)
+  assert.equal(f.service.current()?.id, local.id, 'an explicit display covers an alert')
   f.service.tick()
   f.state('IDLE')
-  assert.equal(
-    f.service.current()?.id,
-    local.id,
-    'temporary content resumes before its original deadline after an alert clears',
-  )
+  assert.equal(f.service.current()?.id, local.id, 'and keeps its original deadline')
   assert.equal(pauseReason(config, snapshot('ERROR', false), noon), '')
   assert.equal(pauseReason(config, snapshot('ERROR', true), noon), '先处理 Agent 提醒')
 })
 
-test('explicit display covers unread review without acknowledging it; automatic display still waits', async () => {
+test('explicit display covers every alert without acknowledging it; automatic display still waits', async () => {
   const f = fixture({ state: 'DONE' })
   await f.service.refresh()
   f.service.show()
@@ -528,8 +524,9 @@ test('explicit display covers unread review without acknowledging it; automatic 
     'USAGE_LIMITED',
   ]) {
     f.state(state)
-    assert.equal(f.service.current(), undefined, `${state} must preempt a manual picture`)
-    assert.throws(() => f.service.showManual(image.id), /先处理 Agent/)
+    assert.equal(f.service.current()?.id, image.id, `${state} must not hide a manual picture`)
+    f.service.showManual(image.id)
+    assert.equal(f.service.current()?.manual, true)
   }
 })
 

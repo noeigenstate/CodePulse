@@ -414,7 +414,7 @@ test('AmbientService includes plugin cards, keeps global rules and exits manual 
   assert.ok(card)
   assert.equal(qualifies(card, config, noon), true)
   assert.equal(cardCategory(card), 'plugin')
-  assert.equal(pauseReason({ ...config, enabled: false }, status, noon), '桌边内容已关闭')
+  assert.equal(pauseReason({ ...config, enabled: false }, status, noon), '插件内容已关闭')
   assert.equal(pauseReason({ ...config, quietStart: 11, quietEnd: 13 }, status, noon), '安静时段')
   const busy = { ...status, agents: [{ taskHidden: false, state: 'THINKING' }] } as StatusSnapshot
   assert.equal(pauseReason(config, busy, noon), '等待 Agent 空闲')

@@ -22,6 +22,7 @@
 #include "../../main/epd_ssd1683.c"
 #include "display_sync_policy.h"
 #include "display_text.h"
+#include "panel_start.h"
 #include "quiet_dashboard.h"
 
 #define FRAME_BYTES EPD_CANVAS_BUFFER_SIZE
@@ -479,8 +480,24 @@ static void test_dashboard_integration(void) {
   quiet_dashboard_result_t res;
   codepulse_ui_model_t m = sample_model();
 
-  /* Boot: clean baseline with no red. */
+  /* Until the first successful baseline, only a physical short press can
+   * open the display in the connect-first build. Provisioning is not one. */
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  const bool automatic_start = false;
+#else
+  const bool automatic_start = true;
+#endif
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_STARTUP) == automatic_start);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_CONFIG_APPLIED) == automatic_start);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_STATUS_CHANGE) == automatic_start);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_SHORT_PRESS));
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_EXPLICIT_DISPLAY));
+
+  /* First refresh: clean baseline with no red. */
   CHECK(quiet_dashboard_update(&state, &c, &m, 0, &res) == ESP_OK);
+  CHECK(state.initialized);
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_CONFIG_APPLIED));
+  CHECK(panel_request_allowed(state.initialized, state.faulted, PANEL_STATUS_CHANGE));
   CHECK(res.full && !res.red_full && !res.red_crisp && res.changed);
   CHECK(clean_drives == 1u && bwr_drives == 0u && quiet_bw_drives == 0u);
 
@@ -536,6 +553,28 @@ static void test_dashboard_integration(void) {
   CHECK(quiet_dashboard_update(&state, &c, &m, 6000, &res) == ESP_OK);
   CHECK(!res.full && !res.red_crisp && res.changed && quiet_bw_drives == bw_before + 1u);
 
+  /* A scene change (here the whole screen inverts) uses the official full
+   * refresh: fast waveforms leave the old picture behind and grey out red. */
+  {
+    const unsigned clean_scene = clean_drives, bwr_scene = bwr_drives, bw_scene = quiet_bw_drives;
+    m.display.valid = true;
+    m.display.inverted = !m.display.inverted;
+    CHECK(quiet_dashboard_update(&state, &c, &m, 6500, &res) == ESP_OK);
+    CHECK(res.full && res.scene && !res.red_full && res.changed && res.height == BOARD_EPD_HEIGHT);
+    CHECK(clean_drives == clean_scene + 1u && bwr_drives == bwr_scene && quiet_bw_drives == bw_scene);
+    CHECK(state.last_clean_ms >= 6500);
+  }
+
+  /* 24 h after the last official full refresh, the next update is a clean full one. */
+  const unsigned clean_before = clean_drives;
+  m.agents[0].weekly_percent = 31;
+  CHECK(quiet_dashboard_update(&state, &c, &m, state.last_clean_ms + CODEPULSE_CLEAN_REFRESH_MS - 1, &res) == ESP_OK);
+  CHECK(!res.full && clean_drives == clean_before);
+  m.agents[0].weekly_percent = 32;
+  const int64_t due = state.last_clean_ms + CODEPULSE_CLEAN_REFRESH_MS;
+  CHECK(quiet_dashboard_update(&state, &c, &m, due, &res) == ESP_OK);
+  CHECK(res.full && !res.scene && clean_drives == clean_before + 1u && state.last_clean_ms >= due);
+
   /* Driver failure latches dashboard fault without corrupting previous planes. */
   uint8_t saved_prev[FRAME_BYTES], saved_prev_red[FRAME_BYTES];
   memcpy(saved_prev, state.previous, FRAME_BYTES);
@@ -546,6 +585,9 @@ static void test_dashboard_integration(void) {
   m.threads[0].level = CODEPULSE_LEVEL_ACTION;
   CHECK(quiet_dashboard_update(&state, &c, &m, 7000, &res) == ESP_ERR_TIMEOUT);
   CHECK(state.faulted);
+  CHECK(!panel_request_allowed(state.initialized, state.faulted, PANEL_STATUS_CHANGE));
+  CHECK(!panel_request_allowed(state.initialized, state.faulted, PANEL_CONFIG_APPLIED));
+  CHECK(!panel_request_allowed(state.initialized, state.faulted, PANEL_SHORT_PRESS));
   CHECK(!memcmp(state.previous, saved_prev, FRAME_BYTES) &&
         !memcmp(state.previous_red, saved_prev_red, FRAME_BYTES));
   CHECK(quiet_dashboard_update(&state, &c, &m, 8000, &res) == ESP_ERR_INVALID_STATE);
@@ -557,6 +599,6 @@ int main(void) {
   test_lut_tables();
   test_driver_routing_and_faults();
   test_dashboard_integration();
-  puts("PASS: ProductionRed68 CRISP_860_A + .43 LUTs, PT_SCAN=1, 3px glyph holes, mixed 2-pass routing, static-red HOLD, SPI fault latching, and quiet_dashboard transitions");
+  puts("PASS: ProductionRed68 CRISP_860_A + .43 LUTs, PT_SCAN=1, 3px glyph holes, mixed 2-pass routing, scene change official full refresh, 24h clean refresh, static-red HOLD, SPI fault latching, and quiet_dashboard transitions");
   return 0;
 }

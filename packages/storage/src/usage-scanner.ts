@@ -21,6 +21,8 @@ import type { AgentType } from '@codepulse/shared'
 import {
   resetUsageScanOnParserChange,
   UsageLedgerWriter,
+  type UsagePromptInput,
+  type UsageRecordInput,
   type UsageScanFileState,
 } from './usage-ledger.js'
 
@@ -54,6 +56,39 @@ export interface UsageScanResult {
 }
 
 const CHUNK_BYTES = 1 << 20
+/** Parsed rows buffered before one commit. */
+const FLUSH_ROWS = 500
+/** Bytes read before parsed rows and the resume offset are committed regardless of count. */
+const FLUSH_EVERY_BYTES = 16 << 20
+
+/**
+ * Parsed ledger rows waiting for one commit. Writes are replayed in file
+ * order because recording a request fills the model of earlier prompts.
+ */
+class PendingRows {
+  private rows: ({ record: UsageRecordInput } | { prompt: UsagePromptInput })[] = []
+
+  get size(): number {
+    return this.rows.length
+  }
+
+  record(record: UsageRecordInput): void {
+    this.rows.push({ record })
+  }
+
+  prompt(prompt: UsagePromptInput): void {
+    this.rows.push({ prompt })
+  }
+
+  /** Writes and forgets the buffered rows; call inside a transaction. */
+  drainTo(writer: UsageLedgerWriter): void {
+    for (const row of this.rows) {
+      if ('record' in row) writer.record(row.record)
+      else writer.prompt(row.prompt)
+    }
+    this.rows = []
+  }
+}
 
 /**
  * Bump whenever parsing changes what is extracted from a log line, so files
@@ -66,6 +101,32 @@ export const USAGE_PARSER_VERSION = 2
 /** System-injected user lines that are not prompts the person typed. */
 const INJECTED_PROMPT =
   /^\s*(<(task-notification|command-name|command-message|command-args|local-command-|system-reminder|bash-input|bash-stdout|bash-stderr|user-memory-input)|\[Request interrupted)/
+
+const CLAUDE_ASSISTANT = Buffer.from('"assistant"')
+const CLAUDE_USAGE = Buffer.from('"usage"')
+const USER = Buffer.from('"user"')
+/** Prompts typed while a Claude turn is running are logged as queued-command attachments. */
+const CLAUDE_QUEUED = Buffer.from('"queued_command"')
+const CODEX_MARKERS = ['"token_count"', '"turn_context"', '"session_meta"', '"user"'].map(
+  (marker) => Buffer.from(marker),
+)
+
+/**
+ * Cheap whitespace-agnostic keyword pre-filter on raw row bytes; fields are
+ * checked after parsing. Searching bytes lets multi-megabyte tool output be
+ * skipped without UTF-8 decoding.
+ *
+ * @param row One JSONL row without its newline.
+ * @param agent Log format the row comes from.
+ * @returns `true` when the row may hold usage, a prompt, or session context.
+ */
+function isRelevantLine(row: Buffer, agent: AgentType): boolean {
+  if (agent === 'claude_code') {
+    if (row.includes(CLAUDE_ASSISTANT) && row.includes(CLAUDE_USAGE)) return true
+    return row.includes(USER) || row.includes(CLAUDE_QUEUED)
+  }
+  return CODEX_MARKERS.some((marker) => row.includes(marker))
+}
 
 /** Serialized scanner; concurrent `scan()` calls share the running pass. */
 export class UsageScanner {
@@ -176,44 +237,73 @@ export class UsageScanner {
     const handle = await open(path, 'r')
     try {
       let position = state.offset
-      let carry = ''
+      // Bytes of the unfinished last line, kept as chunks so a multi-megabyte
+      // tool-output row is joined once instead of re-copied on every read.
+      let carry: Buffer[] = []
+      let carryBytes = 0
+      // Parsed rows wait here and are committed together with the resume offset.
+      // Each commit syncs the database to disk on this thread and rewrites the
+      // same index pages, so per-chunk commits filled the WAL and triggered
+      // checkpoints that blocked for hundreds of milliseconds. Re-reading an
+      // uncommitted stretch after a crash is safe: row ids are idempotent.
+      const pending = new PendingRows()
+      let savedOffset = state.offset
+      const flush = (): void => {
+        this.options.sqlite.transaction(() => {
+          pending.drainTo(this.writer)
+          this.writer.saveFileState(state)
+        })()
+        savedOffset = state.offset
+      }
       while (position < info.size) {
         const length = Math.min(CHUNK_BYTES, info.size - position)
-        const buffer = Buffer.alloc(length)
+        const buffer = Buffer.allocUnsafe(length)
         const { bytesRead } = await handle.read(buffer, 0, length, position)
         if (bytesRead <= 0) break
         position += bytesRead
-        const text = carry + buffer.subarray(0, bytesRead).toString('utf8')
-        const lastNewline = text.lastIndexOf('\n')
-        if (lastNewline < 0) {
-          carry = text
-          continue
-        }
-        const complete = text.slice(0, lastNewline)
-        carry = text.slice(lastNewline + 1)
-        this.options.sqlite.transaction(() => {
-          for (const line of complete.split('\n')) {
-            if (agent === 'claude_code') this.claudeLine(line, path, result)
-            else this.codexLine(line, path, state, result)
+        const chunk = buffer.subarray(0, bytesRead)
+        let start = 0
+        for (let end = chunk.indexOf(0x0a); end >= 0; end = chunk.indexOf(0x0a, start)) {
+          const tail = chunk.subarray(start, end)
+          const row =
+            carryBytes > 0 ? Buffer.concat([...carry, tail], carryBytes + tail.length) : tail
+          carry = []
+          carryBytes = 0
+          // Decode only rows that can carry usage or prompts; Codex tool output
+          // makes up nearly all of a large rollout and is never parsed.
+          if (isRelevantLine(row, agent)) {
+            const line = row.toString('utf8')
+            if (agent === 'claude_code') this.claudeLine(line, path, result, pending)
+            else this.codexLine(line, path, state, result, pending)
           }
-        })()
-        // Only whole lines count as consumed; a partial tail is re-read next time.
-        state.offset = position - Buffer.byteLength(carry, 'utf8')
-        this.writer.saveFileState(state)
+          start = end + 1
+        }
+        if (start < chunk.length) {
+          carry.push(chunk.subarray(start))
+          carryBytes += chunk.length - start
+        }
+        if (start > 0) {
+          // Only whole lines count as consumed; a partial tail is re-read next time.
+          state.offset = position - carryBytes
+          if (pending.size >= FLUSH_ROWS || state.offset - savedOffset >= FLUSH_EVERY_BYTES) {
+            flush()
+          }
+        }
         await new Promise((resolve) => setImmediate(resolve))
       }
+      if (state.offset !== savedOffset) flush()
     } finally {
       await handle.close()
     }
   }
 
-  private claudeLine(line: string, path: string, result: UsageScanResult): void {
-    // Cheap keyword pre-filter (whitespace-agnostic); fields are checked after parsing.
-    const isAssistant = line.includes('"assistant"') && line.includes('"usage"')
-    const isUser = !isAssistant && line.includes('"user"')
-    // Prompts typed while a turn is running are logged as queued-command attachments.
-    const isQueued = !isAssistant && line.includes('"queued_command"')
-    if (!isAssistant && !isUser && !isQueued) return
+  /** Parses a Claude Code transcript row that already passed {@link isRelevantLine}. */
+  private claudeLine(
+    line: string,
+    path: string,
+    result: UsageScanResult,
+    pending: PendingRows,
+  ): void {
     let row: ClaudeLine
     try {
       row = JSON.parse(line) as ClaudeLine
@@ -233,7 +323,7 @@ export class UsageScanner {
       const write5m = creation
         ? num(creation.ephemeral_5m_input_tokens)
         : num(usage.cache_creation_input_tokens)
-      this.writer.record({
+      pending.record({
         id: `cc:${message.id ?? row.uuid}:${row.requestId ?? ''}`,
         agentType: 'claude_code',
         sessionId,
@@ -261,7 +351,7 @@ export class UsageScanner {
       }
       const queued = promptText(attachment.prompt)
       if (queued === undefined || INJECTED_PROMPT.test(queued)) return
-      this.writer.prompt({
+      pending.prompt({
         id: `ccq:${attachment.source_uuid ?? row.uuid ?? `${sessionId}:${timestamp}`}`,
         agentType: 'claude_code',
         sessionId,
@@ -276,7 +366,7 @@ export class UsageScanner {
     if (row.type !== 'user' || row.isMeta || row.isSidechain || row.toolUseResult) return
     const text = promptText(row.message?.content)
     if (text === undefined || INJECTED_PROMPT.test(text)) return
-    this.writer.prompt({
+    pending.prompt({
       id: `ccp:${row.uuid ?? `${sessionId}:${timestamp}`}`,
       agentType: 'claude_code',
       sessionId,
@@ -287,18 +377,14 @@ export class UsageScanner {
     result.prompts += 1
   }
 
+  /** Parses a Codex rollout row that already passed {@link isRelevantLine}. */
   private codexLine(
     line: string,
     path: string,
     state: UsageScanFileState,
     result: UsageScanResult,
+    pending: PendingRows,
   ): void {
-    const relevant =
-      line.includes('"token_count"') ||
-      line.includes('"turn_context"') ||
-      line.includes('"session_meta"') ||
-      line.includes('"user"')
-    if (!relevant) return
     let row: CodexLine
     try {
       row = JSON.parse(line) as CodexLine
@@ -327,7 +413,7 @@ export class UsageScanner {
     if (row.type === 'response_item' && payload.type === 'message' && payload.role === 'user') {
       const text = codexPromptText(payload.content)
       if (text === undefined || CODEX_INJECTED_PROMPT.test(text)) return
-      this.writer.prompt({
+      pending.prompt({
         id: `cxp:${sessionId}:${typeof payload.id === 'string' ? payload.id : row.timestamp}`,
         agentType: 'codex',
         sessionId,
@@ -349,7 +435,7 @@ export class UsageScanner {
       ctx.lastTotal = total
       const cached = num(last.cached_input_tokens)
       const write = num(last.cache_write_input_tokens)
-      this.writer.record({
+      pending.record({
         id: `cx:${sessionId}:${total}`,
         agentType: 'codex',
         sessionId,

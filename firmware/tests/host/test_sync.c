@@ -212,8 +212,17 @@ static void test_manual_ambient(void) {
   for (int level = CODEPULSE_LEVEL_ACTION; level <= CODEPULSE_LEVEL_FAULT; level++) {
     remote.threads[0].level = level;
     codepulse_remote_apply(&remote, &model);
-    assert(!model.ambient);
+    assert(model.ambient);
   }
+  remote.agent_count = 1;
+  remote.agents[0].state = CODEPULSE_UI_AGENT_WAITING;
+  codepulse_remote_apply(&remote, &model);
+  assert(model.ambient);
+  remote.ambient.manual = false;
+  codepulse_remote_apply(&remote, &model);
+  assert(!model.ambient);
+  remote.ambient.manual = true;
+  remote.agent_count = 0;
   const codepulse_remote_status_t before = remote;
   const char *bad = "{\"protocolVersion\":1,\"revision\":\"manual2\",\"mainState\":\"idle\",\"agents\":[],\"ambient\":{\"id\":\"picture\",\"source\":\"local\",\"text\":\"caption\",\"manual\":\"true\"}}";
   assert(codepulse_protocol_parse(bad, strlen(bad), &remote) == ESP_ERR_INVALID_RESPONSE);

@@ -1,5 +1,5 @@
 import type { DeviceDisplayConfig } from './device-display.js'
-import type { InkDisplayMode, InkDisplayPlan, InkFeatureId } from './product-shell.js'
+import type { InkDisplayMode, InkDisplayPlan, InkFeatureId, InkPinTarget } from './product-shell.js'
 
 /** One-off display of a desk card or the todo list; the playlist resumes when it ends. */
 export const INK_TEMPORARY_MINUTES = 10
@@ -29,6 +29,8 @@ export interface InkScreenStatus {
   temporary: { kind: 'ambient' | 'todos'; title: string; until: number } | null
   /** Applied playlist mode and the slot it selects now. */
   mode: InkDisplayMode
+  /** What `single` mode keeps on screen. */
+  fixed?: InkPinTarget
   current: InkFeatureId
   /** Next playlist slot and when it starts; null in fixed mode or with one slot. */
   next: { feature: InkFeatureId; at: number } | null

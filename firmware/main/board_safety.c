@@ -24,7 +24,18 @@ esp_err_t board_power_hold_early(void) {
   return preload_output_level(PIN_PWR_HOLD, 1);
 }
 
-esp_err_t board_power_release(void) { return gpio_set_level(PIN_PWR_HOLD, 0); }
+esp_err_t board_power_latch_through_reset(void) {
+  /* Pad hold keeps PWR_HOLD high across a brownout or software system reset,
+   * so the LDO stays enabled while the chip restarts. */
+  return gpio_hold_en(PIN_PWR_HOLD);
+}
+
+esp_err_t board_power_release(void) {
+  /* A held pad ignores level changes; unlock it before dropping the latch. */
+  const esp_err_t hold_err = gpio_hold_dis(PIN_PWR_HOLD);
+  const esp_err_t level_err = gpio_set_level(PIN_PWR_HOLD, 0);
+  return hold_err != ESP_OK ? hold_err : level_err;
+}
 
 esp_err_t board_safe_gpio_init(void) {
   static const struct {

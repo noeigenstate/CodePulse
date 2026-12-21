@@ -632,7 +632,7 @@ export function AssistantPanel({
           if (!snapshot || working || !online) return
           void run(async () => {
             setSnapshot(await window.codepulse.showDeskTasksOnInk())
-            setMessage('已临时展示待办，10 分钟后自动回到节目单；工作紧急提醒优先。')
+            setMessage('已临时展示待办，10 分钟后自动回到节目单。')
           })
         }}
       />

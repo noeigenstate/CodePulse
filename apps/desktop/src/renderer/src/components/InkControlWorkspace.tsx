@@ -3,6 +3,8 @@ import {
   DEFAULT_DEVICE_DISPLAY,
   DEFAULT_INK_PLAN,
   DISPLAY_AGENT_TYPES,
+  INK_CYCLE_MAX_MINUTES,
+  INK_CYCLE_MIN_MINUTES,
   type AmbientSnapshot,
   type DeviceDisplayConfig,
   type DeviceDisplaySnapshot,
@@ -14,10 +16,17 @@ import { DeviceScreenPreview } from './DeviceScreenPreview.js'
 import { DeviceProvisioningPanel } from './DeviceProvisioningPanel.js'
 import { createDeviceDensityPreview, type DevicePreviewSource } from './device-density-preview.js'
 import type { DeviceProvisioningCopy, Locale } from '../lib/i18n.js'
+import { inkPinPluginOptions } from '../lib/inkPinOptions.js'
+import { useCloudPlugins } from './useCloudPlugins.js'
 import type { CliToolType } from '../lib/dashboardSettings.js'
 import {
-  inkPlanChoice,
-  selectInkPlan,
+  selectInkMode,
+  setInkInterval,
+  setInkPin,
+  setInkPinInterval,
+  setInkPinKind,
+  inkPinKind,
+  inkPinRotates,
   inkControlChanges,
   nextInkBaseline,
   type InkBaseline,
@@ -51,12 +60,16 @@ export function InkControlWorkspace({
   const connected = ink?.connection === 'connected'
   const savedPlan = product.shell.inkPlan ?? DEFAULT_INK_PLAN
   const [plan, setPlan] = useState<InkDisplayPlan>(savedPlan)
+  const [intervalText, setIntervalText] = useState(String(savedPlan.intervalMinutes))
+  useEffect(() => setIntervalText(String(plan.intervalMinutes)), [plan.intervalMinutes])
   const [displaySnap, setDisplaySnap] = useState<DeviceDisplaySnapshot>()
   const [displayDraft, setDisplayDraft] = useState<DeviceDisplayConfig>({
     ...DEFAULT_DEVICE_DISPLAY,
     agents: [...DEFAULT_DEVICE_DISPLAY.agents],
   })
   const [ambient, setAmbient] = useState<AmbientSnapshot>()
+  /** 「插件」 chosen while no plugin is on: the plan stays put and the page says where to turn one on. */
+  const [pluginKindPending, setPluginKindPending] = useState(false)
   const [source, setSource] = useState<DevicePreviewSource>('live')
   const [connectOpen, setConnectOpen] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -290,7 +303,6 @@ export function InkControlWorkspace({
   const toggleItem = (item: 'ambient' | 'todos') => {
     setPlan((current) => ({
       ...current,
-      fixed: 'work',
       items: current.items.includes(item)
         ? current.items.filter((value) => value !== item)
         : [...current.items, item],
@@ -465,6 +477,56 @@ export function InkControlWorkspace({
     </details>
   )
 
+  const { cloud } = useCloudPlugins(active && plan.mode === 'single')
+  const pinOptions = useMemo(
+    () =>
+      inkPinPluginOptions({
+        snapshot: ambient,
+        installs: cloud?.plugins ?? [],
+        current: plan.fixed,
+        locale,
+      }),
+    [ambient, cloud, plan.fixed, locale],
+  )
+  const pinKind = pluginKindPending && !pinOptions.length ? 'plugin' : inkPinKind(plan)
+  const pinnedOff = pinOptions.some((option) => option.off && option.target === plan.fixed)
+  /** The same minutes input drives the playlist pace and a pinned plugin's card pace. */
+  const intervalInput = (
+    unit: string,
+    apply: (plan: InkDisplayPlan, input: string | number) => InkDisplayPlan,
+  ) => (
+    <label className="ink-playback-detail">
+      <span>{zh ? '每' : 'Every'}</span>
+      <input
+        type="number"
+        inputMode="numeric"
+        min={INK_CYCLE_MIN_MINUTES}
+        max={INK_CYCLE_MAX_MINUTES}
+        step={1}
+        aria-label={zh ? '间隔（分钟）' : 'Interval (minutes)'}
+        value={intervalText}
+        onChange={(event) => {
+          const text = event.target.value
+          setIntervalText(text)
+          const minutes = Number(text)
+          if (
+            Number.isInteger(minutes) &&
+            minutes >= INK_CYCLE_MIN_MINUTES &&
+            minutes <= INK_CYCLE_MAX_MINUTES
+          ) {
+            setPlan((current) => apply(current, minutes))
+            setMessage('')
+          }
+        }}
+        onBlur={() => {
+          const next = apply(plan, intervalText)
+          setIntervalText(String(next.intervalMinutes))
+          if (next !== plan) setPlan(next)
+        }}
+      />
+      <span>{unit}</span>
+    </label>
+  )
   const openPage = (event: React.MouseEvent, page: 'ambient' | 'assistant') => {
     if ((event.target as Element).closest('[role="switch"]')) return
     void product.navigate(page)
@@ -546,11 +608,11 @@ export function InkControlWorkspace({
           <button
             type="button"
             className="ink-row-main"
-            aria-label={zh ? '桌边内容' : 'Desk content'}
+            aria-label={zh ? '插件内容' : 'Plugin content'}
           >
             <ProductIcon name="ambient" />
             <span className="ink-playlist-text">
-              <strong>{zh ? '桌边内容' : 'Desk content'}</strong>
+              <strong>{zh ? '插件内容' : 'Plugin content'}</strong>
               {ambient && (
                 <span>
                   {zh
@@ -564,7 +626,7 @@ export function InkControlWorkspace({
             type="button"
             className="ink-switch"
             role="switch"
-            aria-label={zh ? '桌边内容加入节目单' : 'Include desk content'}
+            aria-label={zh ? '插件内容加入节目单' : 'Include plugin content'}
             aria-checked={plan.items.includes('ambient')}
             disabled={plan.mode === 'single'}
             onClick={(event) => {
@@ -609,22 +671,96 @@ export function InkControlWorkspace({
             ›
           </span>
         </div>
-        <select
-          className="ink-playback-select"
-          aria-label={zh ? '显示方式' : 'Display mode'}
-          value={inkPlanChoice(plan)}
-          onChange={(event) => {
-            setPlan((current) => selectInkPlan(current, event.target.value))
-            setMessage('')
-          }}
-        >
-          {[5, 10, 15, 30].map((minutes) => (
-            <option key={minutes} value={String(minutes)}>
-              {zh ? `轮播 · 每 ${minutes} 分钟` : `Cycle · every ${minutes} min`}
-            </option>
-          ))}
-          <option value="fixed">{zh ? '只显示工作画面' : 'Work screen only'}</option>
-        </select>
+        <div className="ink-playback">
+          <select
+            className="ink-playback-select"
+            aria-label={zh ? '显示方式' : 'Display mode'}
+            value={plan.mode}
+            onChange={(event) => {
+              setPlan((current) => selectInkMode(current, event.target.value))
+              setMessage('')
+            }}
+          >
+            <option value="cycle">{zh ? '轮播' : 'Cycle'}</option>
+            <option value="single">{zh ? '指定显示' : 'Pin one screen'}</option>
+          </select>
+          {plan.mode === 'cycle' ? (
+            intervalInput(zh ? '分钟切换一次' : 'minutes', setInkInterval)
+          ) : (
+            <>
+              <label className="ink-playback-detail">
+                <span>{zh ? '显示' : 'Show'}</span>
+                <select
+                  className="ink-playback-select"
+                  aria-label={zh ? '指定显示的内容' : 'Pinned content'}
+                  value={pinKind}
+                  onChange={(event) => {
+                    const kind = event.target.value
+                    const next = setInkPinKind(
+                      plan,
+                      kind,
+                      pinOptions.filter((option) => !option.off).map((option) => option.target),
+                    )
+                    setPluginKindPending(kind === 'plugin' && inkPinKind(next) !== 'plugin')
+                    setPlan(next)
+                    setMessage('')
+                  }}
+                >
+                  <option value="work">{zh ? '工作画面' : 'Work screen'}</option>
+                  <option value="todos">{zh ? '待办与提醒' : 'Tasks & reminders'}</option>
+                  <option value="plugin">{zh ? '插件' : 'Plugin'}</option>
+                </select>
+              </label>
+              {pinKind === 'plugin' &&
+                (pinOptions.length ? (
+                  <label className="ink-playback-detail">
+                    <span>{zh ? '插件' : 'Plugin'}</span>
+                    <select
+                      className="ink-playback-select"
+                      aria-label={zh ? '指定显示的插件' : 'Pinned plugin'}
+                      value={plan.fixed}
+                      onChange={(event) => {
+                        setPlan((current) => setInkPin(current, event.target.value))
+                        setMessage('')
+                      }}
+                    >
+                      {pinOptions.map((option) => (
+                        <option key={option.target} value={option.target}>
+                          {option.name}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                ) : (
+                  <p className="ink-playback-hint">
+                    {zh ? '还没有开启的插件。' : 'No plugin is on yet. '}
+                    <button
+                      type="button"
+                      className="product-link-button"
+                      onClick={() => void product.navigate('plugins')}
+                    >
+                      {zh ? '去插件页开启' : 'Turn one on'}
+                    </button>
+                  </p>
+                ))}
+              {pinKind === 'plugin' && pinnedOff && (
+                <p className="ink-playback-hint">
+                  {zh
+                    ? '这个插件已关闭，设备会暂显示工作画面。请在插件页开启，或换一个插件。'
+                    : 'This plugin is off, so the device shows the work screen. Turn it on or pick another.'}
+                </p>
+              )}
+              {pinKind === 'plugin' && plan.fixed === 'plugin:pet' && (
+                <p className="ink-playback-hint">
+                  {zh ? '显示插件页里选择的宠物。' : 'Shows the pet chosen on the plugin page.'}
+                </p>
+              )}
+              {pinKind === 'plugin' &&
+                inkPinRotates(plan) &&
+                intervalInput(zh ? '分钟换一张' : 'minutes per card', setInkPinInterval)}
+            </>
+          )}
+        </div>
         {shownCount > 0 && (
           <footer className="product-config-actions" aria-live="polite">
             <strong>

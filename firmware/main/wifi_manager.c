@@ -12,6 +12,9 @@
 #define WIFI_CONNECTED_BIT BIT0
 #define WIFI_FAILED_BIT BIT1
 #define WIFI_MAXIMUM_RETRIES 5
+/* 10 dBm in 0.25 dBm units. Full 20 dBm TX peaks can exceed the ~470 mA USB
+ * input limit when no battery is fitted; 10 dBm is ample for a desk device. */
+#define WIFI_MAX_TX_POWER_QDBM 40
 
 static const char *TAG = "codepulse_wifi";
 static EventGroupHandle_t s_events;
@@ -91,6 +94,13 @@ static esp_err_t wifi_manager_init(void) {
   if (err != ESP_OK) {
     return err;
   }
+  /* 802.11b 1 Mbps management frames are the highest-current TX mode. OFDM
+   * rates keep the radio inside the USB-only supply budget. */
+  const esp_err_t rate_err = esp_wifi_config_11b_rate(WIFI_IF_STA, true);
+  if (rate_err != ESP_OK) {
+    ESP_LOGW(TAG, "failed to disable 802.11b rates: %s",
+             esp_err_to_name(rate_err));
+  }
   err = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID,
                                    wifi_event_handler, NULL);
   if (err != ESP_OK) {
@@ -147,6 +157,11 @@ esp_err_t wifi_manager_connect(const codepulse_device_config_t *config,
       return err;
     }
     s_started = true;
+    const esp_err_t tx_power_err = esp_wifi_set_max_tx_power(WIFI_MAX_TX_POWER_QDBM);
+    if (tx_power_err != ESP_OK) {
+      ESP_LOGW(TAG, "failed to limit Wi-Fi TX power: %s",
+               esp_err_to_name(tx_power_err));
+    }
     const esp_err_t power_save_err = esp_wifi_set_ps(WIFI_PS_MIN_MODEM);
     if (power_save_err != ESP_OK) {
       ESP_LOGW(TAG, "failed to enable modem power save: %s",

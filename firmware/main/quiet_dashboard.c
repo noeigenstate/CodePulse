@@ -483,7 +483,10 @@ esp_err_t quiet_dashboard_update(quiet_dashboard_t *s, epd_canvas_t *c,
     checksum = (checksum ^ c->red[i]) * 16777619u;
   }
   esp_err_t err = ESP_OK;
-  if (!s->initialized) {
+  /* Monotonic boot clock; the first full refresh of this boot seeds it. */
+  const bool clean_due =
+      s->initialized && now_ms - s->last_clean_ms >= CODEPULSE_CLEAN_REFRESH_MS;
+  if (!s->initialized || clean_due) {
     r->full = r->changed = true;
     r->height = BOARD_EPD_HEIGHT;
     err = epd_ssd1683_refresh(c, &r->timing.total_ms);
@@ -505,6 +508,18 @@ esp_err_t quiet_dashboard_update(quiet_dashboard_t *s, epd_canvas_t *c,
     if (first == BOARD_EPD_HEIGHT && checksum == s->red_checksum)
       return ESP_OK;
     r->changed = true;
+#if defined(CODEPULSE_QUIET_RED_CRISP_TRIAL) && CODEPULSE_QUIET_RED_CRISP_TRIAL
+    unsigned changed_pixels = 0;
+    for (size_t i = 0; i < EPD_CANVAS_BUFFER_SIZE; i++)
+      for (uint8_t d = (uint8_t)((c->black[i] ^ s->previous[i]) | (c->red[i] ^ s->previous_red[i]));
+           d != 0u; d &= (uint8_t)(d - 1u))
+        changed_pixels++;
+    if (changed_pixels >= CODEPULSE_SCENE_CHANGE_PIXELS) {
+      r->full = r->scene = true;
+      r->height = BOARD_EPD_HEIGHT;
+      err = epd_ssd1683_refresh(c, &r->timing.total_ms);
+    } else
+#endif
     if (has_red || s->previous_has_red) {
 #if defined(CODEPULSE_QUIET_RED_CRISP_TRIAL) && CODEPULSE_QUIET_RED_CRISP_TRIAL
       r->red_crisp = true;
@@ -526,6 +541,7 @@ esp_err_t quiet_dashboard_update(quiet_dashboard_t *s, epd_canvas_t *c,
     }
   }
   if (err == ESP_OK) {
+    if (r->full) s->last_clean_ms = now_ms + r->timing.total_ms;
     if (r->red_full) {
       s->has_runtime_full = true;
       s->last_full_ms = now_ms + r->timing.total_ms;

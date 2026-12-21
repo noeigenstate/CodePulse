@@ -80,36 +80,59 @@ static esp_err_t epd_wait_ready(uint32_t timeout_ms) {
   } while (true);
 }
 
-static esp_err_t epd_wait_refresh_complete(uint32_t timeout_ms) {
+/* Times are relative to the start of polling, after the DISPLAY_REFRESH
+ * settling delay. A first_low_ms of -1 means no low sample was observed. */
+typedef struct {
+  unsigned samples;
+  int first_low_ms;
+  unsigned last_sample_ms;
+  int last_level;
+} refresh_busy_trace_t;
+
+static esp_err_t epd_poll_refresh(uint32_t timeout_ms,
+                                  refresh_busy_trace_t *trace) {
   const int64_t started_us = esp_timer_get_time();
   const int64_t busy_assert_deadline_us =
       started_us + (int64_t)EPD_BUSY_ASSERT_TIMEOUT_MS * 1000;
   const int64_t completion_deadline_us =
       started_us + (int64_t)timeout_ms * 1000;
-  bool observed_busy = false;
+  trace->first_low_ms = -1;
 
   do {
     ESP_RETURN_ON_ERROR(epd_command(0x71), TAG, "GET_STATUS failed");
     vTaskDelay(pdMS_TO_TICKS(20));
 
-    if (gpio_get_level(PIN_EPD_BUSY) == 0) {
-      observed_busy = true;
-    } else if (observed_busy) {
+    trace->last_level = gpio_get_level(PIN_EPD_BUSY);
+    const int64_t now_us = esp_timer_get_time();
+    ++trace->samples;
+    trace->last_sample_ms = (unsigned)((now_us - started_us) / 1000);
+    if (trace->last_level == 0) {
+      if (trace->first_low_ms < 0) {
+        trace->first_low_ms = (int)trace->last_sample_ms;
+      }
+    } else if (trace->first_low_ms >= 0) {
       vTaskDelay(pdMS_TO_TICKS(20));
       return ESP_OK;
-    } else if (esp_timer_get_time() >= busy_assert_deadline_us) {
+    } else if (now_us >= busy_assert_deadline_us) {
       ESP_LOGE(TAG,
                "DISPLAY_REFRESH did not assert BUSY; legacy controller may "
                "still be in deep sleep");
       return ESP_ERR_INVALID_RESPONSE;
     }
 
-    if (esp_timer_get_time() >= completion_deadline_us) {
+    if (now_us >= completion_deadline_us) {
       ESP_LOGE(TAG, "BUSY remained low for %" PRIu32 " ms", timeout_ms);
       return ESP_ERR_TIMEOUT;
     }
   } while (true);
 }
+
+#if defined(CODEPULSE_EPD_WINDOW_PROBE) || defined(CODEPULSE_EPD_WAVEFORM_PROBE)
+static esp_err_t epd_wait_refresh_complete(uint32_t timeout_ms) {
+  refresh_busy_trace_t trace = {0};
+  return epd_poll_refresh(timeout_ms, &trace);
+}
+#endif
 
 #include "driver_reset.inc"
 
@@ -207,6 +230,7 @@ esp_err_t epd_ssd1683_refresh(const epd_canvas_t *canvas,
   }
 
   s_epd_baseline_valid = false;
+  refresh_busy_trace_t busy = {0};
   const int64_t started_us = esp_timer_get_time();
   esp_err_t result = epd_panel_wake_and_configure();
   if (result == ESP_OK) {
@@ -221,7 +245,7 @@ esp_err_t epd_ssd1683_refresh(const epd_canvas_t *canvas,
   }
   if (result == ESP_OK) {
     vTaskDelay(pdMS_TO_TICKS(100));
-    result = epd_wait_refresh_complete(EPD_BUSY_TIMEOUT_MS);
+    result = epd_poll_refresh(EPD_BUSY_TIMEOUT_MS, &busy);
   }
 
   const esp_err_t power_off_result = epd_power_off();
@@ -236,6 +260,11 @@ esp_err_t epd_ssd1683_refresh(const epd_canvas_t *canvas,
   }
 
   s_epd_baseline_valid = result == ESP_OK;
+  /* Keep diagnostics out of the SPI loop and the panel power-off sequence. */
+  if (busy.samples != 0) {
+    ESP_LOGI(TAG, "full BUSY samples=%u first_low_ms=%d last_sample_ms=%u last_level=%d",
+             busy.samples, busy.first_low_ms, busy.last_sample_ms, busy.last_level);
+  }
   if (result == ESP_OK) {
     ESP_LOGI(TAG, "full B/W/R refresh completed in %" PRIu32 " ms", elapsed_ms);
   } else {

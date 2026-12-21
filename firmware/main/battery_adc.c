@@ -9,14 +9,18 @@
 #include "esp_adc/adc_oneshot.h"
 #include "esp_err.h"
 #include "esp_log.h"
-#include "esp_rom_sys.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "soc/adc_channel.h"
 
 #define BATTERY_ADC_UNIT ADC_UNIT_1
 #define BATTERY_ADC_CHANNEL ADC_CHANNEL_7
 #define BATTERY_ADC_ATTEN ADC_ATTEN_DB_6
-#define BATTERY_ADC_SAMPLE_COUNT 32
-#define BATTERY_ADC_SAMPLE_INTERVAL_US 200
+/* 25 conversions one RTOS tick (10 ms) apart span 240 ms. Without a cell the
+ * BQ24075 battery detection swings BAT between ~4.2 V and ~0 V, which this
+ * window catches; a connected cell moves far less than the spread limit. */
+#define BATTERY_ADC_SAMPLE_COUNT 25
+#define BATTERY_MAX_SPREAD_MV 300U
 #define BATTERY_DIVIDER_MULTIPLIER 3U
 #define BATTERY_MIN_VALID_MV 2500U
 #define BATTERY_MAX_VALID_MV 4500U
@@ -129,6 +133,22 @@ esp_err_t battery_adc_init(void) {
   return ESP_OK;
 }
 
+static esp_err_t raw_to_battery_mv(int raw, uint32_t *battery_mv) {
+  int divider_mv = 0;
+  if (s_cali_handle != NULL) {
+    const esp_err_t err = adc_cali_raw_to_voltage(s_cali_handle, raw, &divider_mv);
+    if (err != ESP_OK) {
+      return err;
+    }
+  } else {
+    divider_mv = (int)(((uint32_t)raw * BATTERY_UNCALIBRATED_FULL_SCALE_MV +
+                        BATTERY_ADC_MAX_RAW / 2) /
+                       BATTERY_ADC_MAX_RAW);
+  }
+  *battery_mv = (uint32_t)(divider_mv < 0 ? 0 : divider_mv) * BATTERY_DIVIDER_MULTIPLIER;
+  return ESP_OK;
+}
+
 esp_err_t battery_adc_read(battery_sample_t *sample) {
   if (sample == NULL) {
     return ESP_ERR_INVALID_ARG;
@@ -147,37 +167,43 @@ esp_err_t battery_adc_read(battery_sample_t *sample) {
   }
 
   int64_t raw_sum = 0;
+  int raw_min = BATTERY_ADC_MAX_RAW, raw_max = 0;
   for (int i = 0; i < BATTERY_ADC_SAMPLE_COUNT; ++i) {
+    if (i != 0) {
+      vTaskDelay(1);
+    }
     err = adc_oneshot_read(s_adc_handle, BATTERY_ADC_CHANNEL, &raw);
     if (err != ESP_OK) {
       return err;
     }
     raw_sum += raw;
-    esp_rom_delay_us(BATTERY_ADC_SAMPLE_INTERVAL_US);
+    if (raw < raw_min) raw_min = raw;
+    if (raw > raw_max) raw_max = raw;
   }
 
   const int average_raw = (int)((raw_sum + BATTERY_ADC_SAMPLE_COUNT / 2) /
                                 BATTERY_ADC_SAMPLE_COUNT);
-  int divider_mv = 0;
-  if (s_cali_handle != NULL) {
-    err = adc_cali_raw_to_voltage(s_cali_handle, average_raw, &divider_mv);
-    if (err != ESP_OK) {
-      return err;
-    }
-  } else {
-    divider_mv =
-        (int)(((uint32_t)average_raw * BATTERY_UNCALIBRATED_FULL_SCALE_MV +
-               BATTERY_ADC_MAX_RAW / 2) /
-              BATTERY_ADC_MAX_RAW);
+  uint32_t average_mv = 0, min_mv = 0, max_mv = 0;
+  err = raw_to_battery_mv(average_raw, &average_mv);
+  if (err == ESP_OK) err = raw_to_battery_mv(raw_min, &min_mv);
+  if (err == ESP_OK) err = raw_to_battery_mv(raw_max, &max_mv);
+  if (err != ESP_OK) {
+    return err;
   }
 
   sample->raw = average_raw;
   sample->calibrated = s_cali_handle != NULL;
-  sample->voltage_mv = (uint32_t)divider_mv * BATTERY_DIVIDER_MULTIPLIER;
-  sample->percent = estimate_percent(sample->voltage_mv);
+  sample->voltage_mv = average_mv;
+  sample->min_mv = min_mv;
+  sample->max_mv = max_mv;
+  sample->percent = estimate_percent(average_mv);
 
-  if (sample->voltage_mv < BATTERY_MIN_VALID_MV ||
-      sample->voltage_mv > BATTERY_MAX_VALID_MV) {
+  /* A swinging or collapsed BAT node means no cell is connected; never turn
+   * the charger's detection voltage into a charge percentage. */
+  if (min_mv < BATTERY_MIN_VALID_MV || max_mv - min_mv > BATTERY_MAX_SPREAD_MV) {
+    return ESP_ERR_NOT_FOUND;
+  }
+  if (average_mv > BATTERY_MAX_VALID_MV) {
     return ESP_ERR_INVALID_RESPONSE;
   }
 

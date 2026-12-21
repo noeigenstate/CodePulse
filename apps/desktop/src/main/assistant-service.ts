@@ -27,6 +27,8 @@ export interface AssistantDependencies {
   notify: (title: string) => boolean
   now?: () => number
   automaticAllowed?: () => boolean
+  /** The playlist pins the todo list in single mode. */
+  pinned?: () => boolean
 }
 interface DraftRecord {
   draft: AssistantDraft
@@ -392,15 +394,17 @@ export class AssistantService {
   inkCard(
     status: Pick<StatusSnapshot, 'agents'>,
     preview = false,
-  ): (AmbientCard & { manual?: true }) | undefined {
+  ): (AmbientCard & { manual?: true; pinned?: true }) | undefined {
+    // A temporary display and a pinned todo list are explicit choices: no agent alert hides them.
+    const temporary = this.inkUntil > this.now()
+    const pinned = !temporary && this.deps.pinned?.() === true
     if (
       !preview &&
-      ((!this.deps.automaticAllowed?.() && this.inkUntil <= this.now()) ||
+      !temporary &&
+      !pinned &&
+      (!this.deps.automaticAllowed?.() ||
         status.agents.some(
-          (a) =>
-            !a.taskHidden &&
-            (['action', 'fault'].includes(hudStateLevel(a)) ||
-              (this.inkUntil <= this.now() && hudStateLevel(a) === 'notice')),
+          (a) => !a.taskHidden && ['action', 'fault', 'notice'].includes(hudStateLevel(a)),
         ))
     )
       return undefined
@@ -441,7 +445,8 @@ export class AssistantService {
       publishedAt: 0,
       expiresAt: Number.MAX_SAFE_INTEGER,
       score: 0,
-      ...(preview || this.inkUntil > this.now() ? { manual: true as const } : {}),
+      ...(preview || temporary || pinned ? { manual: true as const } : {}),
+      ...(pinned && !preview ? { pinned: true as const } : {}),
     }
   }
   private quiet(now: number): boolean {

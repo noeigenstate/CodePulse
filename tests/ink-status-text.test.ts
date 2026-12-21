@@ -47,14 +47,18 @@ test('connected with a next slot: current screen, clock time and next feature', 
   const pill = inkPillText(make({ next: { feature: 'ambient', at } }), NOW, 'zh')
   assert.equal(pill.state, 'connected')
   assert.equal(pill.dot, 'filled')
-  assert.equal(pill.label, '工作画面 · 14:30 桌边内容')
+  assert.equal(pill.label, '工作画面 · 14:30 插件内容')
   assert.equal(clockText(at), '14:30')
   assert.match(pill.title, /正在显示：工作画面/)
-  assert.match(pill.title, /下一项：桌边内容 14:30（12 分钟后）/)
+  assert.match(pill.title, /下一项：插件内容 14:30（12 分钟后）/)
 })
 
-test('connected in fixed mode reads 固定 · 工作画面, with one slot 仅工作画面', () => {
-  assert.equal(inkPillText(make({ mode: 'single' }), NOW, 'zh').label, '固定 · 工作画面')
+test('connected in pinned mode names the pinned screen, with one slot 仅工作画面', () => {
+  assert.equal(inkPillText(make({ mode: 'single' }), NOW, 'zh').label, '指定 · 工作画面')
+  assert.equal(
+    inkPillText(make({ mode: 'single', fixed: 'plugin:pet', current: 'ambient' }), NOW, 'zh').label,
+    '指定 · 像素宠物',
+  )
   assert.equal(inkPillText(make({ mode: 'cycle', next: null }), NOW, 'zh').label, '仅工作画面')
 })
 
@@ -65,8 +69,8 @@ test('connected names a desk card or the todo list as the current screen', () =>
     NOW,
     'zh',
   )
-  assert.equal(card.label, `桌边内容 · ${clockText(at)} 工作画面`)
-  assert.match(card.title, /桌边内容 · 机会成本/)
+  assert.equal(card.label, `插件内容 · ${clockText(at)} 工作画面`)
+  assert.match(card.title, /插件内容 · 机会成本/)
   const todos = inkPillText(
     make({ showing: { kind: 'todos', title: '待办' }, next: { feature: 'work', at } }),
     NOW,
@@ -92,8 +96,8 @@ test('temporary display: ring dot, minutes left, the cross ends it', () => {
   assert.equal(pill.canEnd, true)
 })
 
-test('a temporary display hidden by an alert is marked paused, keeps counting and shows the note in the title', () => {
-  const note = '授权或异常提醒优先，临时展示暂停'
+test('a temporary display not yet on screen is marked paused, keeps counting and shows the note in the title', () => {
+  const note = '临时展示暂未生效，暂显示工作画面'
   const pill = inkPillText(
     make({
       showing: { kind: 'work' },
@@ -109,7 +113,7 @@ test('a temporary display hidden by an alert is marked paused, keeps counting an
 })
 
 test('slotNote joins the title of a connected pill and never a stopped service', () => {
-  const note = '桌边内容时段：今日展示已达上限，暂显示工作画面'
+  const note = '插件内容时段：今日展示已达上限，暂显示工作画面'
   assert.ok(inkPillText(make({ slotNote: note }), NOW, 'zh').title.endsWith(note))
   assert.ok(
     !inkPillText(make({ connection: 'server-off', slotNote: note }), NOW, 'zh').title.includes(
@@ -125,7 +129,7 @@ test('a whitespace-only slotNote adds nothing to the title', () => {
 })
 
 test('untranslated scheduling notes stay in Chinese tooltips and never enter English names', () => {
-  const note = '桌边内容时段：桌边内容已关闭，暂显示工作画面'
+  const note = '插件内容时段：插件内容已关闭，暂显示工作画面'
   for (const patch of [
     {},
     { temporary: { kind: 'todos' as const, title: 'Tasks', until: NOW + 60000 } },
@@ -163,7 +167,7 @@ test('English wording mirrors every state', () => {
   assert.equal(inkPillText(make({ connection: 'disconnected' }), NOW, 'en').label, 'not connected')
   const next = inkPillText(make({ next: { feature: 'todos', at: NOW + 60000 } }), NOW, 'en')
   assert.match(next.label, /^Work · \d\d:\d\d Tasks$/)
-  assert.equal(inkPillText(make({ mode: 'single' }), NOW, 'en').label, 'Fixed · Work')
+  assert.equal(inkPillText(make({ mode: 'single' }), NOW, 'en').label, 'Pinned · Work screen')
   const temp = inkPillText(
     make({
       showing: { kind: 'ambient', title: 'Card' },
@@ -198,11 +202,15 @@ test('plan chip reflects the applied playlist and adds the connect note offline'
   })
   assert.equal(
     inkPlanChip(plan({ mode: 'single' }), 'ambient', 'connected', 'zh').text,
-    '只显示工作画面',
+    '指定显示 · 工作画面',
+  )
+  assert.equal(
+    inkPlanChip(plan({ mode: 'single', fixed: 'plugin:pet' }), 'ambient', 'connected', 'zh').text,
+    '指定显示 · 像素宠物',
   )
   assert.equal(
     inkPlanChip(plan({ mode: 'single' }), 'todos', 'server-off', 'zh').text,
-    '只显示工作画面（连接后生效）',
+    '指定显示 · 工作画面（连接后生效）',
   )
   assert.match(
     inkPlanChip(plan({ items: ['work', 'todos'], intervalMinutes: 10 }), 'todos', undefined, 'en')

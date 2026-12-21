@@ -267,3 +267,7 @@ if(CODEPULSE_QUIET_RED_CRISP_TRIAL)
     target_sources(${COMPONENT_LIB} PRIVATE "quiet_bwr_plan.c")
     target_compile_definitions(${COMPONENT_LIB} PRIVATE CODEPULSE_QUIET_RED_CRISP_TRIAL=1)
 endif()
+
+if(CODEPULSE_CONNECT_FIRST)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CODEPULSE_CONNECT_FIRST=1)
+endif()

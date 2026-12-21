@@ -509,6 +509,7 @@ function inkStatusInput() {
     ambientTemporary: ambientRuntime?.service.temporaryInk() ?? null,
     assistantUntil: assistantRuntime?.service.temporaryInkUntil() ?? 0,
     ambientPausedReason: ambient?.pausedReason ?? '',
+    pinnedProblem: ambientRuntime?.service.pinnedProblem() ?? '',
     nextAutoAt: ambient?.nextAutoAt ?? null,
   }
 }
@@ -908,6 +909,10 @@ function ensureAssistantRuntime(): ReturnType<typeof createAssistantRuntime> | u
       const runtime = createAssistantRuntime(app.getPath('userData'), {
         automaticAllowed: () =>
           inkFeatureAt(productShell!.snapshot().inkPlan, Date.now()) === 'todos',
+        pinned: () => {
+          const plan = productShell!.snapshot().inkPlan
+          return plan.mode === 'single' && plan.fixed === 'todos'
+        },
         changed: () => {
           if (inkUpdateBatch) return
           if (assistantRuntime)

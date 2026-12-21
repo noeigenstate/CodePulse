@@ -50,6 +50,12 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Life protocol compilation failed.' }
     & (Join-Path $buildRoot 'test-life.exe') (Join-Path $firmwareRoot 'preview/fixtures')
     if ($LASTEXITCODE -ne 0) { throw 'Life protocol regression failed.' }
+    & cl.exe /nologo /std:c11 /utf-8 /W4 /WX /D_CRT_SECURE_NO_WARNINGS `
+        ('/I' + (Join-Path $firmwareRoot 'main')) `
+        (Join-Path $firmwareRoot 'tests/host/test_power_resume.c') /Fe:test-power-resume.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Power resume compilation failed.' }
+    & (Join-Path $buildRoot 'test-power-resume.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Power resume regression failed.' }
     foreach ($ndebug in @(0, 1)) {
         $defines = @()
         if ($ndebug) { $defines = @('/DNDEBUG') }

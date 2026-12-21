@@ -324,12 +324,16 @@ hex characters). No new image format or network access is required on the MCU.
 ### Explicit content display (firmware 0.0.25+)
 
 `ambient.manual` is an optional boolean, default false. True denotes an explicit
-user display action; it permits covering passive `notice` tasks without changing
-any work/read state. `action` and `fault` still preempt it. Automatic content
-continues to yield to notice/action/fault. The flag is transient, never stored in
-the content library, and participates in the response revision. Non-booleans are
-rejected by new firmware. Older firmware ignores it and still suppresses content
-while review notices exist; update firmware to enable the new behavior.
+user display action: a temporary display, or the screen the playlist pins in
+single mode (a pet, the calendar or the todo list). It covers every task level,
+including `action` and `fault` (firmware 0.0.75+; 0.0.25–0.0.74 let `action` and
+`fault` preempt it), without changing any work/read state. Automatic content
+continues to yield to notice/action/fault. On a connect-first build a manual card
+may also start the deferred first panel refresh without a button press. The flag
+is transient, never stored in the content library, and participates in the
+response revision. Non-booleans are rejected by new firmware. Older firmware
+ignores it and still suppresses content while review notices exist; update
+firmware to enable the new behavior.
 
 ### Red ink for ambient images (firmware 0.0.27+)
 

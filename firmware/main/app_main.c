@@ -17,6 +17,7 @@
 #include "device_config.h"
 #include "display_sync_policy.h"
 #include "panel_start.h"
+#include "power_resume.h"
 #include "quiet_dashboard.h"
 #include "quiet_profile.h"
 #include "driver/gpio.h"
@@ -89,6 +90,16 @@ static quiet_dashboard_t s_quiet_display;
 static bool s_manual_sync_pending;
 static void shutdown_safely(void);
 
+/* The desktop marks temporary displays and pinned screens as `manual`. Such a
+ * choice may start the deferred first refresh without a button press. Once the
+ * panel shows content it is not a user action: a newly chosen card changes
+ * ambient_id and refreshes at once, while a standing pin must not bypass the
+ * refresh policy on every status poll. */
+static bool explicit_display(const codepulse_ui_model_t *model) {
+  return !s_quiet_display.initialized && model->ambient != NULL &&
+         model->ambient->manual;
+}
+
 static void refresh_dashboard(
     epd_canvas_t *canvas, const codepulse_ui_model_t *model,
     bool *display_ready, display_sync_policy_t *policy, panel_request_t request) {
@@ -99,7 +110,8 @@ static void refresh_dashboard(
     }
     return;
   }
-  const bool manual = request == PANEL_CONFIG_APPLIED || request == PANEL_SHORT_PRESS;
+  const bool manual = request == PANEL_CONFIG_APPLIED || request == PANEL_SHORT_PRESS ||
+                      request == PANEL_EXPLICIT_DISPLAY;
   if (manual) s_manual_sync_pending = true;
   const int64_t now = esp_timer_get_time() / 1000;
   (void)display_sync_evaluate(policy, now, model);
@@ -117,7 +129,7 @@ static void refresh_dashboard(
     /* Full refresh returns only the total. Do not report zero-valued quiet
      * metrics as BUSY observations for this path. */
     ESP_LOGI(TAG, "dashboard mode=%s total=%" PRIu32 " result=%s",
-             result.red_full ? "red_full" : "clean_baseline",
+             result.red_full ? "red_full" : (result.scene ? "scene_full" : "clean_baseline"),
              result.timing.total_ms, esp_err_to_name(err));
   } else {
     ESP_LOGI(TAG, "dashboard mode=%s y=%u height=%u total=%" PRIu32
@@ -145,6 +157,7 @@ static void refresh_dashboard(
 }
 
 #define POWER_ON_HOLD_MS 3000
+#define BATTERY_STABLE_READS 3
 #define BUTTON_DEBOUNCE_MS 30
 #define SHORT_PRESS_MIN_MS 50
 #define SHORT_PRESS_MAX_MS 1000
@@ -157,6 +170,13 @@ static void refresh_dashboard(
 
 RTC_NOINIT_ATTR static uint32_t s_power_session_magic;
 RTC_NOINIT_ATTR static uint32_t s_power_session_magic_inverse;
+/* Consecutive brownout resumes in this power session; only valid while the
+ * session magic is valid, and stored with its inverse like the magic. */
+RTC_NOINIT_ATTR static uint32_t s_brownout_resumes;
+RTC_NOINIT_ATTR static uint32_t s_brownout_resumes_inverse;
+/* Set after a brownout resume. Without a battery the board can lose all power
+ * on the next radio start, so Wi-Fi stays off until a new power-on press. */
+static bool s_radio_suspended;
 
 typedef enum {
   BUTTON_EVENT_NONE,
@@ -210,9 +230,20 @@ static void power_session_mark_active(void) {
   s_power_session_magic_inverse = ~POWER_SESSION_MAGIC;
 }
 
+static void brownout_resumes_set(uint32_t count) {
+  s_brownout_resumes = count;
+  s_brownout_resumes_inverse = ~count;
+}
+
+static uint32_t brownout_resumes_get(void) {
+  return s_brownout_resumes_inverse == ~s_brownout_resumes ? s_brownout_resumes
+                                                           : UINT32_MAX;
+}
+
 static void power_session_clear(void) {
   s_power_session_magic = 0;
   s_power_session_magic_inverse = 0;
+  brownout_resumes_set(0);
 }
 
 static bool wait_for_power_on_hold(void) {
@@ -319,7 +350,10 @@ static void button_monitor_task(void *argument) {
 #endif
       xTaskNotify(application_task, APP_NOTIFY_BUTTON_SHORT, eSetBits);
     } else if (event == BUTTON_EVENT_LONG_PRESS) {
-      ESP_LOGI(TAG, "3-second shutdown hold accepted");
+      /* The LED goes off at once so the user sees the shutdown was accepted;
+       * power is released only after any running waveform ends safely. */
+      board_status_led_set(false);
+      ESP_LOGI(TAG, "3-second shutdown hold accepted; finishing the current refresh first");
       xTaskNotify(application_task, APP_NOTIFY_BUTTON_LONG, eSetBits);
     }
     vTaskDelay(pdMS_TO_TICKS(BUTTON_POLL_MS));
@@ -394,13 +428,35 @@ static bool read_battery_sample(bool *battery_ready, battery_sample_t *sample) {
     *battery_ready = true;
   }
 
+  /* Consecutive stable readings since the last absent/failed one. A charge
+   * level is shown only after BATTERY_STABLE_READS of them, so a USB-only
+   * board never flickers between "no battery" and a fake 100%. */
+  static unsigned stable_reads;
+  static bool absent_reported;
   const esp_err_t read_err = battery_adc_read(sample);
+  if (read_err == ESP_ERR_NOT_FOUND) {
+    if (!absent_reported) {
+      ESP_LOGI(TAG, "no battery detected (BAT %" PRIu32 "-%" PRIu32 " mV); USB power only",
+               sample->min_mv, sample->max_mv);
+      absent_reported = true;
+    }
+    stable_reads = 0;
+    return false;
+  }
   if (read_err != ESP_OK) {
     ESP_LOGE(TAG,
              "battery measurement failed: %s raw=%d calculated_mv=%" PRIu32,
              esp_err_to_name(read_err), sample->raw, sample->voltage_mv);
+    stable_reads = 0;
     return false;
   }
+  if (stable_reads < BATTERY_STABLE_READS) {
+    ++stable_reads;
+  }
+  if (stable_reads < BATTERY_STABLE_READS) {
+    return false;
+  }
+  absent_reported = false;
 
   ESP_LOGI(TAG,
            "battery=%" PRIu32 " mV estimated_charge=%u %% raw=%d calibrated=%s",
@@ -491,6 +547,9 @@ static codepulse_ui_model_t make_dashboard_model(
 static bool sync_codepulse_status(const codepulse_device_config_t *config,
                                   codepulse_client_t *client,
                                   codepulse_remote_status_t *remote, uint32_t wait_ms) {
+  if (s_radio_suspended) {
+    return false;
+  }
   if (!wifi_manager_is_connected()) {
     ESP_LOGI(TAG, "connecting to provisioned Wi-Fi network");
     const esp_err_t wifi_err = wifi_manager_connect(config, 15000);
@@ -498,6 +557,8 @@ static bool sync_codepulse_status(const codepulse_device_config_t *config,
       ESP_LOGE(TAG, "Wi-Fi connection failed: %s", esp_err_to_name(wifi_err));
       return false;
     }
+    /* The radio started on this supply; later brownouts get a fresh budget. */
+    brownout_resumes_set(0);
     codepulse_discovery_invalidate();
   }
 
@@ -608,10 +669,15 @@ void app_main(void) {
 #endif
 
   const esp_reset_reason_t reset_reason = esp_reset_reason();
-  const bool resume_power_session =
-      reset_reason == ESP_RST_USB && power_session_is_active();
+  const power_resume_t resume = power_resume_decide(
+      reset_reason == ESP_RST_USB, reset_reason == ESP_RST_BROWNOUT,
+      power_session_is_active(), brownout_resumes_get());
+  const bool resume_power_session = resume != POWER_RESUME_NONE;
   if (!resume_power_session) {
     power_session_clear();
+  } else if (resume == POWER_RESUME_BROWNOUT) {
+    brownout_resumes_set(brownout_resumes_get() + 1);
+    s_radio_suspended = true;
   }
 
   const esp_err_t gpio_err = board_safe_gpio_init();
@@ -627,10 +693,20 @@ void app_main(void) {
     idle_safely_forever();
   }
 
-  if (resume_power_session) {
+  if (resume == POWER_RESUME_BROWNOUT) {
+    ESP_LOGW(TAG,
+             "brownout reset in an active power session (%" PRIu32 "/%" PRIu32
+             "); keeping the board on with Wi-Fi off until the next power-on "
+             "press (connect a battery to use Wi-Fi)",
+             brownout_resumes_get(), POWER_BROWNOUT_RESUME_LIMIT);
+  } else if (resume_power_session) {
     ESP_LOGI(TAG, "USB reset detected in an active power session; keeping the "
                   "board on");
   } else {
+    if (reset_reason == ESP_RST_BROWNOUT) {
+      ESP_LOGW(TAG, "repeated brownout resets; this supply cannot run Wi-Fi, "
+                    "waiting for a new power-on press");
+    }
     ESP_LOGI(TAG, "hold the power button for 3 seconds to start");
     if (!wait_for_power_on_hold()) {
       ESP_LOGW(TAG, "power button released before 3 seconds; shutting down");
@@ -650,8 +726,14 @@ void app_main(void) {
     board_power_release();
     idle_safely_forever();
   }
+  const esp_err_t latch_err = board_power_latch_through_reset();
+  if (latch_err != ESP_OK) {
+    ESP_LOGW(TAG, "power latch cannot be held through resets: %s",
+             esp_err_to_name(latch_err));
+  }
   if (resume_power_session) {
-    ESP_LOGI(TAG, "power session restored after USB reset; status LED is on");
+    ESP_LOGI(TAG, "power session restored after %s reset; status LED is on",
+             resume == POWER_RESUME_BROWNOUT ? "brownout" : "USB");
   } else {
     ESP_LOGI(TAG, "3-second power-on hold accepted; status LED is on");
 
@@ -793,7 +875,8 @@ void app_main(void) {
   display_sync_policy_t display_sync = {0};
   int64_t last_sample_ms = esp_timer_get_time() / 1000;
   bool display_ready = false;
-  refresh_dashboard(&canvas, &model, &display_ready, &display_sync, PANEL_STARTUP);
+  refresh_dashboard(&canvas, &model, &display_ready, &display_sync,
+                    explicit_display(&model) ? PANEL_EXPLICIT_DISPLAY : PANEL_STARTUP);
 
   uint32_t notifications = 0;
   xTaskNotifyWait(0, UINT32_MAX, &notifications, 0);
@@ -824,13 +907,16 @@ void app_main(void) {
         battery_valid = read_battery_sample(&battery_ready, &battery);
         last_sample_ms = sample_now;
       }
-      if (!panel_request_allowed(s_quiet_display.initialized,
-                                 s_quiet_display.faulted, PANEL_STATUS_CHANGE)) {
-        continue;
-      }
       model = make_dashboard_model(
           &sample, sample_valid, &battery, battery_valid, &remote_status,
           server_reachable);
+      /* A desktop display request may start the first refresh without a press. */
+      const panel_request_t status_request =
+          explicit_display(&model) ? PANEL_EXPLICIT_DISPLAY : PANEL_STATUS_CHANGE;
+      if (!panel_request_allowed(s_quiet_display.initialized,
+                                 s_quiet_display.faulted, status_request)) {
+        continue;
+      }
       const display_sync_reason_t refresh_reason = display_sync_evaluate(
           &display_sync, esp_timer_get_time() / 1000, &model);
       if (refresh_reason == DISPLAY_SYNC_NONE && !s_manual_sync_pending) {
@@ -838,7 +924,7 @@ void app_main(void) {
       }
       ESP_LOGI(TAG, "dashboard sync requested reason=%s revision=%s",
                display_sync_reason_name(refresh_reason), remote_status.revision);
-      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, PANEL_STATUS_CHANGE);
+      refresh_dashboard(&canvas, &model, &display_ready, &display_sync, status_request);
       notifications = 0;
       xTaskNotifyWait(0, UINT32_MAX, &notifications, 0);
       if ((notifications & APP_NOTIFY_BUTTON_LONG) != 0) {

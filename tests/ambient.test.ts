@@ -631,3 +631,21 @@ test('a meme collected again keeps one card per id and its prepared image', asyn
   )
   assert.equal(images, 1)
 })
+
+test('Blipbird uses its own saved provider and the bounded X query', async () => {
+  const selected = normalizeAmbient({ ...config, provider: 'blipbird' })
+  assert.equal(selected.provider, 'blipbird')
+  assert.equal(normalizeAmbient({}).provider, 'twitterapi')
+  const rows = await collectX(selected, 'new', noon, async (url, headers) => {
+    const u = new URL(url)
+    assert.equal(u.origin, 'https://api.blipbird.com')
+    assert.equal(u.searchParams.get('queryType'), 'Top')
+    assert.match(u.searchParams.get('query')!, /since_time:/)
+    assert.deepEqual(headers, { 'X-API-Key': 'new' })
+    return { tweets: [tweet(), tweet('125', { isReply: true })] }
+  })
+  assert.equal(rows.length, 1)
+  await assert.rejects(
+    collectX(selected, 'new', noon, async () => ({ status: 'error', tweets: [] })),
+  )
+})

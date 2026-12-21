@@ -149,7 +149,7 @@ export interface AmbientConfig {
   petEnabled: boolean
   petId: PetId
   calendarEnabled: boolean
-  provider: 'twitterapi' | 'x'
+  provider: 'twitterapi' | 'blipbird' | 'x'
   accounts: string[]
   keywords: string[]
   exclude: string[]
@@ -318,7 +318,7 @@ export function normalizeAmbient(value: unknown): AmbientConfig {
     petEnabled: bool('petEnabled'),
     petId: PET_IDS.find((id) => id === v.petId) ?? DEFAULT_AMBIENT.petId,
     calendarEnabled: bool('calendarEnabled'),
-    provider: v.provider === 'x' ? 'x' : 'twitterapi',
+    provider: v.provider === 'x' || v.provider === 'blipbird' ? v.provider : 'twitterapi',
     accounts: words('accounts')
       .map((s) => s.replace(/^@/, ''))
       .filter((s) => /^[A-Za-z0-9_]{1,15}$/.test(s)),

@@ -199,6 +199,90 @@ test('incremental scan consumes only complete lines', async () => {
   }
 })
 
+test('large rollouts: multi-megabyte rows, characters across read chunks, prompt model fill', async () => {
+  const { home, claude, codex, sqlite } = await fixture()
+  try {
+    const prompt = '构建为什么是红的'
+    const meta = line({ type: 'session_meta', timestamp: iso(20_000), payload: { id: 'cx-big' } })
+    const filler = (bytes: number): string =>
+      line({
+        type: 'response_item',
+        timestamp: iso(19_000),
+        payload: { type: 'custom_tool_call_output', output: 'x'.repeat(bytes) },
+      })
+    // The prompt is logged before the first turn_context, so its model comes
+    // from the request recorded after it.
+    const promptRow = line({
+      type: 'response_item',
+      timestamp: iso(18_000),
+      payload: {
+        type: 'message',
+        id: 'm1',
+        role: 'user',
+        content: [{ type: 'input_text', text: prompt }],
+      },
+    })
+    // Place the first CJK character across the scanner's 1 MiB read boundary.
+    const charAt = Buffer.byteLength(promptRow.slice(0, promptRow.indexOf('构')))
+    const fillerBytes =
+      (1 << 20) - 1 - charAt - Buffer.byteLength(meta) - Buffer.byteLength(filler(0))
+    const rows = [
+      meta,
+      filler(fillerBytes),
+      promptRow,
+      // A tool-output row spanning several read chunks.
+      filler(3 << 20),
+      line({
+        type: 'turn_context',
+        timestamp: iso(17_000),
+        payload: { model: 'gpt-5.6-sol', cwd: 'D:\\svc' },
+      }),
+      line({
+        type: 'event_msg',
+        timestamp: iso(16_000),
+        payload: {
+          type: 'token_count',
+          info: {
+            total_token_usage: { total_tokens: 1_100 },
+            last_token_usage: { input_tokens: 1_000, output_tokens: 100 },
+          },
+        },
+      }),
+    ]
+    assert.equal(Buffer.byteLength(rows.slice(0, 2).join('')) + charAt, (1 << 20) - 1)
+    await writeFile(
+      join(
+        codex,
+        '2026',
+        '09',
+        '30',
+        'rollout-2026-09-30T10-00-00-01a0f2b7-c56c-7772-8949-3627c4a83199.jsonl',
+      ),
+      rows.join(''),
+    )
+
+    const result = await new UsageScanner({
+      sqlite,
+      claudeProjectsDir: claude,
+      codexSessionsDir: codex,
+    }).scan()
+
+    assert.equal(result.records, 1)
+    assert.equal(result.prompts, 1)
+    assert.deepEqual(sqlite.prepare('SELECT preview, model FROM usage_prompts').all(), [
+      { preview: prompt, model: 'gpt-5.6-sol' },
+    ])
+    const saved = sqlite.prepare('SELECT offset, size FROM usage_scan_files').get() as {
+      offset: number
+      size: number
+    }
+    assert.equal(saved.offset, saved.size)
+  } finally {
+    sqlite.close()
+    await rm(home, { recursive: true, force: true })
+  }
+})
+
 test('Codex rollouts: per-request usage, repeated totals skipped, injected context ignored', async () => {
   const { home, claude, codex, sqlite } = await fixture()
   try {

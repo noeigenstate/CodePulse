@@ -1205,10 +1205,21 @@ app.whenReady().then(async () => {
       await wait(80)
       writeFileSync(join(output, name + '.png'), (await main!.webContents.capturePage()).toPNG())
     }
+    // 'fixed' pins the work screen; a number cycles with that many minutes per slot.
     const selectPlayback = async (value: string) => {
+      const mode = value === 'fixed' ? 'single' : 'cycle'
       await main!.webContents.executeJavaScript(
-        `(() => {const s=document.querySelector('.ink-playback-select');s.value=${JSON.stringify(value)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+        `(() => {const s=document.querySelector('.ink-playback-select');s.value=${JSON.stringify(mode)};s.dispatchEvent(new Event('change',{bubbles:true}))})()`,
       )
+      await wait()
+      if (mode === 'cycle')
+        await main!.webContents.executeJavaScript(
+          `(() => {const i=document.querySelector('.ink-playback-detail input');const set=Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set;set.call(i,${JSON.stringify(value)});i.dispatchEvent(new Event('input',{bubbles:true}))})()`,
+        )
+      else
+        await main!.webContents.executeJavaScript(
+          `(() => {const s=document.querySelectorAll('.ink-playback-select')[1];s.value='work';s.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+        )
       await wait()
     }
     // Every physical pixel under the preview canvas, edges included, must be paper, ink or red:

@@ -335,7 +335,7 @@ export function normalizeAmbient(value: unknown): AmbientConfig {
     gapMinutes: num('gapMinutes', 30, 1440),
     dailyLimit: num('dailyLimit', 1, 24),
     dailyRequestLimit: num('dailyRequestLimit', 1, 96),
-    displayMinutes: num('displayMinutes', 1, 30),
+    displayMinutes: num('displayMinutes', 1, 120),
     quietStart: num('quietStart', 0, 23),
     quietEnd: num('quietEnd', 0, 23),
     idleOnly: bool('idleOnly'),
@@ -390,5 +390,89 @@ export function normalizeYuanbao(value: unknown): YuanbaoConfig {
     newsEnabled: bool('newsEnabled'),
     newsTopic: text('newsTopic', 20),
     dailyRequestLimit: limit,
+  }
+}
+
+/** Plugin categories on the plugin page; `plugin` groups platform plugin cards. */
+export type AmbientCategory =
+  | 'concept'
+  | 'prompt'
+  | 'pet'
+  | 'calendar'
+  | 'news'
+  | 'social'
+  | 'local'
+  | 'life'
+  | 'tools'
+  | 'holiday'
+  | 'headlines'
+  | 'plugin'
+
+/** Which plugin (category row on the plugin page) a card belongs to; 元宝搜索 cards split by topic. */
+export function ambientCardCategory(
+  card: Pick<AmbientCard, 'kind' | 'topic'>,
+): AmbientCategory | undefined {
+  switch (card.kind) {
+    case 'plugin':
+    case 'concept':
+    case 'prompt':
+    case 'pet':
+    case 'calendar':
+    case 'news':
+      return card.kind
+    case 'x':
+    case 'meme':
+      return 'social'
+    case 'image':
+    case 'note':
+      return 'local'
+    case 'life':
+      return 'life'
+    case 'search':
+      return card.topic === 'tools'
+        ? 'tools'
+        : card.topic === 'holiday'
+          ? 'holiday'
+          : card.topic === 'news'
+            ? 'headlines'
+            : undefined
+    default:
+      return undefined
+  }
+}
+
+/**
+ * Whether a local plugin is switched on (插件 › 本机插件). 「我的图片与便签」 has no switch: it is
+ * on whenever the user has added something.
+ */
+export function ambientPluginEnabled(
+  id: Exclude<AmbientCategory, 'plugin'>,
+  config: AmbientConfig,
+): boolean {
+  switch (id) {
+    case 'concept':
+      return config.conceptsEnabled
+    case 'prompt':
+      return config.promptsEnabled
+    case 'pet':
+      return config.petEnabled
+    case 'calendar':
+      return config.calendarEnabled
+    case 'news':
+      return config.newsEnabled
+    case 'social':
+      return config.xEnabled || config.memeEnabled
+    case 'local':
+      return true
+    case 'life':
+      return (
+        config.yuanbao.weatherEnabled || config.yuanbao.goldEnabled || config.yuanbao.stocksEnabled
+      )
+    case 'tools':
+      return config.yuanbao.toolsEnabled
+    case 'holiday':
+      return config.yuanbao.holidayEnabled
+    case 'headlines':
+      return config.yuanbao.newsEnabled
   }
 }

@@ -58,7 +58,7 @@ test('showing follows the final projection, including empty todo lists', () => {
     ambientPausedReason: '今日展示已达上限',
   })
   assert.equal(fallback.showing.kind, 'work')
-  assert.equal(fallback.slotNote, '桌边内容时段：今日展示已达上限，暂显示工作画面')
+  assert.equal(fallback.slotNote, '插件内容时段：今日展示已达上限，暂显示工作画面')
 })
 for (const kind of ['ambient', 'todos'] as const) {
   test(`${kind} temporary state remains while hidden and disappears at its original expiry`, () => {
@@ -78,7 +78,7 @@ for (const kind of ['ambient', 'todos'] as const) {
     const hidden = computeInkStatus(input)
     assert.equal(hidden.temporary?.until, 600000)
     assert.equal(hidden.showing.kind, 'work')
-    assert.equal(hidden.slotNote, '授权或异常提醒优先，临时展示暂停')
+    assert.equal(hidden.slotNote, '临时展示暂未生效，暂显示工作画面')
     const expired = computeInkStatus({ ...input, now: 600000 })
     assert.equal(expired.temporary, null)
   })

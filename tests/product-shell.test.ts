@@ -59,7 +59,7 @@ function fixture(input?: unknown) {
     },
   }
 }
-test('ink plans retain work first, deduplicate slots and accept five-minute dwell', () => {
+test('ink plans retain work first, deduplicate slots, keep the pin and accept any whole-minute dwell', () => {
   const plan = normalizeInkPlan({
     mode: 'cycle',
     fixed: 'todos',
@@ -68,18 +68,43 @@ test('ink plans retain work first, deduplicate slots and accept five-minute dwel
   })
   assert.deepEqual(plan, {
     mode: 'cycle',
-    fixed: 'work',
+    fixed: 'todos',
     items: ['work', 'todos', 'ambient'],
     intervalMinutes: 5,
   })
-  assert.equal(normalizeInkPlan({ intervalMinutes: 7 }).intervalMinutes, 15)
+  assert.equal(normalizeInkPlan({ intervalMinutes: 7 }).intervalMinutes, 7)
+  assert.equal(normalizeInkPlan({ intervalMinutes: 120 }).intervalMinutes, 120)
+  for (const bad of [0, 121, 7.5, -3])
+    assert.equal(normalizeInkPlan({ intervalMinutes: bad }).intervalMinutes, 15)
+  // Pins saved before plugin pins migrate: one pet pin follows the plugin page's chosen pet.
+  assert.equal(normalizeInkPlan({ mode: 'single', fixed: 'pet:lulu' }).fixed, 'plugin:pet')
+  assert.equal(normalizeInkPlan({ mode: 'single', fixed: 'calendar' }).fixed, 'plugin:calendar')
+  assert.equal(
+    normalizeInkPlan({ mode: 'single', fixed: 'plugin:concept' }).fixed,
+    'plugin:concept',
+  )
+  assert.equal(
+    normalizeInkPlan({ mode: 'single', fixed: 'plugin:platform:official.poem' }).fixed,
+    'plugin:platform:official.poem',
+  )
+  for (const bad of [
+    'plugin:dragon',
+    'plugin:platform:../escape',
+    'plugin:platform:',
+    'pet:',
+    'ambient:x',
+  ])
+    assert.equal(normalizeInkPlan({ mode: 'single', fixed: bad }).fixed, 'work', bad)
   assert.equal(normalizeInkPlan({ intervalMinutes: '5' }).intervalMinutes, 15)
   assert.equal(normalizeInkPlan({ mode: 'single', fixed: 'work' }).fixed, 'work')
   assert.deepEqual(normalizeInkPlan({ items: [] }).items, ['work'])
   assert.deepEqual(normalizeInkPlan({ items: ['invalid'] }).items, ['work'])
 })
-test('legacy non-work fixed plans migrate once to a cycle with work and that content', () => {
-  for (const fixed of ['ambient', 'todos']) {
+test('legacy fixed desk content migrates once to a cycle; a pinned todo list stays pinned', () => {
+  const todos = normalizeInkPlan({ mode: 'single', fixed: 'todos', items: [], intervalMinutes: 30 })
+  assert.deepEqual(todos, { mode: 'single', fixed: 'todos', items: ['work'], intervalMinutes: 30 })
+  assert.deepEqual(normalizeInkPlan(todos), todos)
+  for (const fixed of ['ambient']) {
     const plan = normalizeInkPlan({
       mode: 'single',
       fixed,

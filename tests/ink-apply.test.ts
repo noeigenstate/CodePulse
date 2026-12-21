@@ -129,7 +129,7 @@ test('applyInk validates both parts before any writes and publishes one complete
       /画面配置/,
     )
     assert.throws(
-      () => applyInk({ ...request, plan: { ...request.plan, intervalMinutes: 7 } }, f.deps),
+      () => applyInk({ ...request, plan: { ...request.plan, intervalMinutes: 7.5 } }, f.deps),
       /节目单/,
     )
     assert.equal(f.notifications(), 0)

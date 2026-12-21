@@ -1,14 +1,24 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { DEFAULT_INK_PLAN } from '@codepulse/shared'
-import { inkAllowsAmbient } from '../apps/desktop/src/main/ambient-plan.js'
+import { inkAllowsAmbient, inkFeatureAt } from '../apps/desktop/src/main/ambient-plan.js'
 import { collectNews } from '../apps/desktop/src/main/ambient-sources.js'
 test('fixed plans and bounded cycle slots select the intended content', () => {
   assert.equal(inkAllowsAmbient({ ...DEFAULT_INK_PLAN, mode: 'single', fixed: 'work' }, 0), false)
+  // A pinned pet is shown by the ambient service itself; automatic desk content stays off.
   assert.equal(
-    inkAllowsAmbient({ ...DEFAULT_INK_PLAN, mode: 'single', fixed: 'ambient' }, 0),
+    inkAllowsAmbient({ ...DEFAULT_INK_PLAN, mode: 'single', fixed: 'plugin:pet' }, 15 * 60000),
     false,
   )
+  assert.equal(inkFeatureAt({ ...DEFAULT_INK_PLAN, mode: 'single', fixed: 'todos' }, 0), 'todos')
+  assert.equal(
+    inkFeatureAt({ ...DEFAULT_INK_PLAN, mode: 'single', fixed: 'plugin:calendar' }, 0),
+    'ambient',
+  )
+  // Any whole-minute interval drives the slot boundaries.
+  const every7 = { ...DEFAULT_INK_PLAN, intervalMinutes: 7 }
+  assert.equal(inkAllowsAmbient(every7, 6 * 60000), false)
+  assert.equal(inkAllowsAmbient(every7, 7 * 60000), true)
   assert.equal(inkAllowsAmbient(DEFAULT_INK_PLAN, 0), false)
   assert.equal(inkAllowsAmbient(DEFAULT_INK_PLAN, 15 * 60000), true)
   assert.equal(inkAllowsAmbient(DEFAULT_INK_PLAN, 30 * 60000), false)

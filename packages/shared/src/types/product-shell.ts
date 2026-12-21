@@ -1,3 +1,4 @@
+import { isPluginId } from './plugin.js'
 /** Legacy routes remain accepted for saved preferences and older tray links. */
 export const PRODUCT_VIEWS = [
   'window',
@@ -20,12 +21,79 @@ export type PresentationTarget = 'desktop' | 'hud' | 'ink'
 export type DesktopLayout = 'work' | 'usage' | 'board'
 export type InkDisplayMode = 'single' | 'cycle'
 export type InkFeatureId = 'work' | 'ambient' | 'todos'
-export type InkCycleInterval = 5 | 10 | 15 | 30
+/** Whole minutes between playlist slots, chosen by the user. */
+export type InkCycleInterval = number
+export const INK_CYCLE_MIN_MINUTES = 1
+export const INK_CYCLE_MAX_MINUTES = 120
+export const INK_CYCLE_DEFAULT_MINUTES = 15
+/** Local plugins (插件 › 本机插件) that can be pinned; `todos` is pinned as a page of its own. */
+export const INK_PIN_LOCAL_PLUGINS = [
+  'concept',
+  'prompt',
+  'pet',
+  'calendar',
+  'news',
+  'social',
+  'local',
+  'life',
+  'tools',
+  'holiday',
+  'headlines',
+] as const
+export type InkPinLocalPlugin = (typeof INK_PIN_LOCAL_PLUGINS)[number]
+/**
+ * What `single` mode keeps on screen: the work page, the todo page, or one plugin's cards
+ * (`plugin:<local id>` or `plugin:platform:<installed plugin id>`). A pinned pet is the pet chosen
+ * on the plugin page, so there is one place to pick it.
+ */
+export type InkPinTarget =
+  | 'work'
+  | 'todos'
+  | `plugin:${InkPinLocalPlugin}`
+  | `plugin:platform:${string}`
+export type InkPinPlugin =
+  | { source: 'local'; id: InkPinLocalPlugin }
+  | { source: 'platform'; id: string }
 export interface InkDisplayPlan {
   mode: InkDisplayMode
-  fixed: InkFeatureId
+  /** Kept while cycling so switching back restores the user's last pinned page. */
+  fixed: InkPinTarget
   items: InkFeatureId[]
   intervalMinutes: InkCycleInterval
+}
+/** The plugin a target pins, or undefined for the work and todo pages. */
+export function inkPinPlugin(target: unknown): InkPinPlugin | undefined {
+  if (typeof target !== 'string' || !target.startsWith('plugin:')) return undefined
+  const local = target.slice('plugin:'.length)
+  if ((INK_PIN_LOCAL_PLUGINS as readonly string[]).includes(local))
+    return { source: 'local', id: local as InkPinLocalPlugin }
+  const platform = target.slice('plugin:platform:'.length)
+  return target.startsWith('plugin:platform:') && isPluginId(platform)
+    ? { source: 'platform', id: platform }
+    : undefined
+}
+export function inkPinTarget(plugin: InkPinPlugin): InkPinTarget {
+  return plugin.source === 'local' ? `plugin:${plugin.id}` : `plugin:platform:${plugin.id}`
+}
+export function isInkPinTarget(value: unknown): value is InkPinTarget {
+  return value === 'work' || value === 'todos' || inkPinPlugin(value) !== undefined
+}
+/** Pins saved before plugin pins: `calendar` and `pet:<id>` now pin those plugins. */
+function legacyPin(value: unknown): InkPinTarget | undefined {
+  if (value === 'calendar') return 'plugin:calendar'
+  if (typeof value === 'string' && /^pet:[a-z]+$/.test(value)) return 'plugin:pet'
+  return undefined
+}
+/** The playlist slot a pinned target occupies. */
+export function inkPinFeature(target: InkPinTarget): InkFeatureId {
+  return target === 'work' || target === 'todos' ? target : 'ambient'
+}
+export function isInkCycleInterval(value: unknown): value is InkCycleInterval {
+  return (
+    Number.isInteger(value) &&
+    (value as number) >= INK_CYCLE_MIN_MINUTES &&
+    (value as number) <= INK_CYCLE_MAX_MINUTES
+  )
 }
 export type HudThemePreference = 'auto' | 'light' | 'dark'
 export type HudAttentionStyle = 'steady' | 'breathe' | 'pulse'
@@ -154,8 +222,8 @@ export function targetForProductView(
 }
 export function normalizeInkPlan(input: unknown): InkDisplayPlan {
   const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}
-  const legacyFixed =
-    value.mode === 'single' && (value.fixed === 'ambient' || value.fixed === 'todos')
+  // Before pins existed, "single" + ambient meant "rotate work and desk content".
+  const legacyFixed = value.mode === 'single' && value.fixed === 'ambient'
   const mode: InkDisplayMode = value.mode === 'single' && !legacyFixed ? 'single' : 'cycle'
   const rawItems = Array.isArray(value.items)
     ? value.items.filter(
@@ -165,11 +233,13 @@ export function normalizeInkPlan(input: unknown): InkDisplayPlan {
   const items: InkFeatureId[] = legacyFixed
     ? ['work', value.fixed as InkFeatureId]
     : ['work', ...new Set(rawItems.filter((item) => item !== 'work'))]
-  const intervalMinutes: InkCycleInterval =
-    value.intervalMinutes === 5 || value.intervalMinutes === 10 || value.intervalMinutes === 30
-      ? value.intervalMinutes
-      : 15
-  return { mode, fixed: 'work', items, intervalMinutes }
+  const intervalMinutes: InkCycleInterval = isInkCycleInterval(value.intervalMinutes)
+    ? value.intervalMinutes
+    : INK_CYCLE_DEFAULT_MINUTES
+  const fixed: InkPinTarget = isInkPinTarget(value.fixed)
+    ? value.fixed
+    : (legacyPin(value.fixed) ?? 'work')
+  return { mode, fixed, items, intervalMinutes }
 }
 export function normalizeHudSettings(input: unknown): HudAppearanceSettings {
   const value = input && typeof input === 'object' ? (input as Record<string, unknown>) : {}

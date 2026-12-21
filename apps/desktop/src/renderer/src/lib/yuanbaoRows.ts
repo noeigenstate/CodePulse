@@ -2,7 +2,7 @@ import type { YuanbaoConfig } from '@codepulse/shared'
 import type { StorageLike } from './ambientSocial.js'
 
 /**
- * 元宝搜索 rows on the 桌边内容 page. `enabled` is never shown: it is derived from the six feature
+ * 元宝搜索 rows on the 插件内容 page. `enabled` is never shown: it is derived from the six feature
  * flags on every save, and main only requests when `enabled && <feature> && a saved key`.
  */
 export type YuanbaoFlag =

@@ -1,9 +1,14 @@
-import type {
-  InkConnection,
-  InkDisplayPlan,
-  InkFeatureId,
-  InkScreenStatus,
+import {
+  inkPinPlugin,
+  type InkConnection,
+  type InkDisplayPlan,
+  type InkFeatureId,
+  type InkPinLocalPlugin,
+  type InkPinPlugin,
+  type InkPinTarget,
+  type InkScreenStatus,
 } from '@codepulse/shared'
+import { CATEGORIES } from './localPlugins.js'
 import type { Locale } from './i18n.js'
 import { TARGET_NAMES } from './productNavigation.js'
 
@@ -20,7 +25,7 @@ export interface InkPillText {
   dot: 'hollow' | 'filled' | 'ring'
   /** Bold lead-in: 「墨水屏」 or 「临时展示」. */
   prefix: string
-  /** The rest of the visible line, e.g. 「工作画面 · 14:30 桌边内容」. */
+  /** The rest of the visible line, e.g. 「工作画面 · 14:30 插件内容」. */
   label: string
   /** Full detail for the title tooltip (also the base of the aria-label). */
   title: string
@@ -32,13 +37,13 @@ export interface InkPillText {
 
 const FEATURE_NAMES: Record<InkFeatureId, [string, string]> = {
   work: ['工作画面', 'Work screen'],
-  ambient: ['桌边内容', 'Desk content'],
+  ambient: ['插件内容', 'Plugin content'],
   todos: ['待办与提醒', 'Tasks & reminders'],
 }
 /** Short names for the one-line pill. */
 const SHORT_NAMES: Record<InkFeatureId, [string, string]> = {
   work: ['工作画面', 'Work'],
-  ambient: ['桌边内容', 'Desk'],
+  ambient: ['插件内容', 'Plugins'],
   todos: ['待办', 'Tasks'],
 }
 
@@ -47,6 +52,43 @@ export function inkFeatureName(feature: InkFeatureId, locale: Locale): string {
 }
 
 /** HH:mm in local time. */
+const LOCAL_PLUGIN_EN: Record<InkPinLocalPlugin, string> = {
+  concept: 'Concept cards',
+  prompt: 'Thought experiments',
+  pet: 'Pixel pet',
+  calendar: 'Calendar',
+  news: 'Tech discussions',
+  social: 'X & memes',
+  local: 'My images & notes',
+  life: 'Life cards',
+  tools: 'Tool updates',
+  holiday: 'Holiday notices',
+  headlines: 'Headlines',
+}
+/** The plugin's own name, as on the plugin page; platform plugins need their installed name. */
+export function inkPinPluginName(
+  plugin: InkPinPlugin,
+  locale: Locale,
+  platformNames: Readonly<Record<string, string>> = {},
+): string {
+  if (plugin.source === 'platform')
+    return platformNames[plugin.id] ?? (locale === 'zh' ? '平台插件' : 'Platform plugin')
+  return locale === 'zh'
+    ? (CATEGORIES.find((category) => category.id === plugin.id)?.label ?? plugin.id)
+    : LOCAL_PLUGIN_EN[plugin.id]
+}
+/** Name of what single mode keeps on screen, e.g. 「工作画面」 or 「像素宠物」. */
+export function inkPinName(
+  target: InkPinTarget,
+  locale: Locale,
+  platformNames?: Readonly<Record<string, string>>,
+): string {
+  const plugin = inkPinPlugin(target)
+  return plugin
+    ? inkPinPluginName(plugin, locale, platformNames)
+    : inkFeatureName(target as 'work' | 'todos', locale)
+}
+
 export function clockText(at: number): string {
   const date = new Date(at)
   return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
@@ -56,14 +98,14 @@ function minutesLeft(at: number, now: number): number {
   return Math.max(0, Math.ceil((at - now) / 60000))
 }
 
-/** What the screen is showing now, e.g. 「正在显示：桌边内容 · 机会成本」. */
+/** What the screen is showing now, e.g. 「正在显示：插件内容 · 机会成本」. */
 export function showingText(status: InkScreenStatus, locale: Locale): string {
   const zh = locale === 'zh'
   const { showing } = status
   if (showing.kind === 'work') return zh ? '正在显示：工作画面' : 'Showing: work screen'
   if (showing.kind === 'todos') return zh ? '正在显示：待办' : 'Showing: tasks'
   const title = showing.title.trim()
-  const label = zh ? '桌边内容' : 'Desk content'
+  const label = zh ? '插件内容' : 'Plugin content'
   return `${zh ? '正在显示：' : 'Showing: '}${title ? `${label} · ${title}` : label}`
 }
 
@@ -131,8 +173,9 @@ export function inkPillText(status: InkScreenStatus, now: number, locale: Locale
       ? ` · 下一项：${inkFeatureName(status.next.feature, locale)} ${clockText(status.next.at)}（${left} 分钟后）`
       : ` · Next: ${inkFeatureName(status.next.feature, locale)} ${clockText(status.next.at)} (in ${left} min)`
   } else if (status.mode === 'single') {
-    label = zh ? '固定 · 工作画面' : 'Fixed · Work'
-    detail += zh ? ' · 固定显示工作画面' : ' · Fixed on the work screen'
+    const pin = inkPinName(status.fixed ?? 'work', locale)
+    label = zh ? `指定 · ${pin}` : `Pinned · ${pin}`
+    detail += zh ? ` · 指定显示${pin}` : ` · Pinned to ${pin}`
   } else {
     label = zh ? '仅工作画面' : 'Work only'
     detail += zh ? ' · 节目单里只有工作画面' : ' · The playlist has only the work screen'
@@ -186,7 +229,7 @@ export function inkNavText(status: InkScreenStatus, now: number, locale: Locale)
 }
 
 /**
- * Read-only chip on the 桌边内容 page: is desk content in the applied playlist? Built from the
+ * Read-only chip on the 插件内容 page: is desk content in the applied playlist? Built from the
  * applied plan (never a draft); when no device is connected the playlist takes effect on connect.
  */
 export function inkPlanChip(
@@ -199,7 +242,13 @@ export function inkPlanChip(
   const later =
     connection === 'connected' ? '' : zh ? '（连接后生效）' : ' (applies once connected)'
   if (plan.mode === 'single') {
-    return { included: false, text: (zh ? '只显示工作画面' : 'Work screen only') + later }
+    return {
+      included: false,
+      text:
+        (zh
+          ? `指定显示 · ${inkPinName(plan.fixed, locale)}`
+          : `Pinned · ${inkPinName(plan.fixed, locale)}`) + later,
+    }
   }
   if (!plan.items.includes(feature))
     return { included: false, text: zh ? '未加入节目单' : 'Not in the playlist' }

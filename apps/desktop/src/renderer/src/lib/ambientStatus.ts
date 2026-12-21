@@ -1,4 +1,9 @@
-import type { AmbientCard, AmbientSnapshot } from '@codepulse/shared'
+import {
+  ambientCardCategory,
+  type AmbientCard,
+  type AmbientCategory,
+  type AmbientSnapshot,
+} from '@codepulse/shared'
 
 /**
  * Source status strings that are not problems. Anything else the service reports (no key, rate
@@ -12,19 +17,7 @@ export function isSourceProblem(text: string | undefined): boolean {
   return Boolean(value) && !NEUTRAL.test(value)
 }
 
-export type AmbientCategory =
-  | 'concept'
-  | 'prompt'
-  | 'pet'
-  | 'calendar'
-  | 'news'
-  | 'social'
-  | 'local'
-  | 'life'
-  | 'tools'
-  | 'holiday'
-  | 'headlines'
-  | 'plugin'
+export type { AmbientCategory } from '@codepulse/shared'
 
 /** The error to show inside a category, or ''. Only enabled online sources can have one. */
 export function categoryProblem(
@@ -40,38 +33,8 @@ export function categoryProblem(
   return ''
 }
 
-/** Which category row a card belongs to; 元宝搜索 cards split by their topic. */
-export function cardCategory(
-  card: Pick<AmbientCard, 'kind' | 'topic'>,
-): AmbientCategory | undefined {
-  switch (card.kind) {
-    case 'plugin':
-    case 'concept':
-    case 'prompt':
-    case 'pet':
-    case 'calendar':
-    case 'news':
-      return card.kind
-    case 'x':
-    case 'meme':
-      return 'social'
-    case 'image':
-    case 'note':
-      return 'local'
-    case 'life':
-      return 'life'
-    case 'search':
-      return card.topic === 'tools'
-        ? 'tools'
-        : card.topic === 'holiday'
-          ? 'holiday'
-          : card.topic === 'news'
-            ? 'headlines'
-            : undefined
-    default:
-      return undefined
-  }
-}
+/** Which category row a card belongs to (shared with the main process). */
+export const cardCategory = ambientCardCategory
 
 /**
  * Result line after a manual 检查新内容: how many cards of this category are new, plus the

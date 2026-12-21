@@ -1,7 +1,9 @@
 import {
+  ambientCardCategory,
+  ambientPluginEnabled,
+  inkPinPlugin,
   normalizeAmbient,
   INK_TEMPORARY_MINUTES,
-  hudStateLevel,
   type AmbientCard,
   type AmbientConfig,
   type AmbientSnapshot,
@@ -83,6 +85,7 @@ export class AmbientService {
   private cards: AmbientCard[] = []
   private active: AmbientCard | undefined
   private activeUntil = 0
+  private pinnedId: string | undefined
   private manual = false
   private personal: AmbientCard[] = []
   private holidays: HolidayStore
@@ -282,9 +285,11 @@ export class AmbientService {
       xRequestsToday: this.history.xRequests ?? 0,
       yuanbao: this.yuanbao.snapshot(),
       pausedReason:
-        (this.deps.automaticAllowed?.() === false
-          ? '节目单当前为工作画面时段；仍可临时展示'
-          : '') ||
+        (this.pinnedCard()
+          ? '节目单正在指定显示该内容'
+          : this.deps.automaticAllowed?.() === false
+            ? '节目单当前为工作画面时段；仍可临时展示'
+            : '') ||
         pauseReason(this.config, this.deps.status(), this.now()) ||
         (this.history.shown >= this.config.dailyLimit ? '今日展示已达上限' : '') ||
         (!this.current() &&
@@ -294,22 +299,69 @@ export class AmbientService {
           : ''),
     }
   }
-  current(status = this.deps.status()): (AmbientCard & { manual?: true }) | undefined {
+  /**
+   * The card the playlist pins in single mode: one plugin's cards. A pet is the pet chosen on the
+   * plugin page, resolved to its current mood; the calendar is today's. Other plugins step through
+   * their cards once per playlist interval. A switched-off plugin pins nothing (the device then
+   * keeps the work screen and the status says why). It is an explicit user choice, so it is sent
+   * as `manual` and is never paused.
+   */
+  pinnedCard(): AmbientCard | undefined {
+    const plan = this.deps.plan?.()
+    if (plan?.mode !== 'single') return undefined
+    const pin = inkPinPlugin(plan.fixed)
+    if (!pin) return undefined
+    const cards = this.allCards()
+    if (pin.source === 'platform')
+      return this.rotate(
+        cards.filter((card) => card.kind === 'plugin' && card.plugin?.id === pin.id),
+        plan.intervalMinutes,
+      )
+    if (!ambientPluginEnabled(pin.id, this.config)) return undefined
+    if (pin.id === 'calendar') return this.resolveCard('calendar:', cards)
+    if (pin.id === 'pet') {
+      const pets = cards.filter((card) => card.kind === 'pet')
+      return pets.find((card) => card.pet?.id === this.config.petId) ?? pets[0]
+    }
+    return this.rotate(
+      cards.filter((card) => ambientCardCategory(card) === pin.id),
+      plan.intervalMinutes,
+    )
+  }
+  /** Why a pinned plugin shows nothing, for the status line; '' when it shows a card. */
+  pinnedProblem(): string {
+    const plan = this.deps.plan?.()
+    const pin = plan?.mode === 'single' ? inkPinPlugin(plan.fixed) : undefined
+    if (!pin || this.pinnedCard()) return ''
+    if (pin.source === 'local' && !ambientPluginEnabled(pin.id, this.config))
+      return '指定的插件已关闭'
+    return '指定的插件暂无内容'
+  }
+  /** One card per interval, in a stable order, so a pinned plugin changes at the chosen pace. */
+  private rotate(cards: AmbientCard[], intervalMinutes: number): AmbientCard | undefined {
+    if (!cards.length) return undefined
+    const ordered = [...cards].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    const slot = Math.floor(this.now() / (intervalMinutes * 60000))
+    return ordered[slot % ordered.length]
+  }
+  current(
+    status = this.deps.status(),
+  ): (AmbientCard & { manual?: true; pinned?: true }) | undefined {
     if (this.active?.kind === 'plugin') {
       this.active = this.deps.plugins?.cards().find((card) => card.id === this.active?.id)
       if (!this.active) this.manual = false
     }
-    return this.active &&
-      this.activeUntil > this.now() &&
-      this.active.expiresAt > this.now() &&
-      !(this.manual ? this.manualPause(status) : pauseReason(this.config, status, this.now())) &&
-      (this.manual || this.deps.automaticAllowed?.() !== false) &&
-      (this.manual ||
-        (this.active.kind !== 'life' && this.active.kind !== 'search') ||
-        (qualifies(this.active, this.config, this.now()) && this.yuanbao.accepts(this.active)))
-      ? this.manual
-        ? { ...this.yuanbao.present(this.active), manual: true }
-        : this.yuanbao.present(this.active)
+    const live = this.active && this.activeUntil > this.now() && this.active.expiresAt > this.now()
+    // A temporary display is an explicit request: it always shows, whatever the agents are doing.
+    if (live && this.manual) return { ...this.yuanbao.present(this.active!), manual: true }
+    const pinned = this.pinnedCard()
+    if (pinned) return { ...this.yuanbao.present(pinned), manual: true, pinned: true }
+    return live &&
+      !pauseReason(this.config, status, this.now()) &&
+      this.deps.automaticAllowed?.() !== false &&
+      ((this.active!.kind !== 'life' && this.active!.kind !== 'search') ||
+        (qualifies(this.active!, this.config, this.now()) && this.yuanbao.accepts(this.active!)))
+      ? this.yuanbao.present(this.active!)
       : undefined
   }
   private allCards(): AmbientCard[] {
@@ -352,13 +404,6 @@ export class AmbientService {
       })
       .catch(() => undefined)
   }
-  private manualPause(status = this.deps.status()) {
-    return status.agents.some(
-      (a) => !a.taskHidden && ['action', 'fault'].includes(hudStateLevel(a)),
-    )
-      ? '先处理 Agent 的授权、补充输入或异常提醒'
-      : ''
-  }
   addPersonal(kind: 'note' | 'image', input: unknown, imageHex?: string, red?: unknown) {
     const card = personalCard(kind, input, this.now(), imageHex, red)
     const next = [card, ...this.personal.filter((c) => c.id !== card.id)].slice(0, 8)
@@ -387,10 +432,8 @@ export class AmbientService {
     const pet = /^pet:([a-z]+):/.exec(id)?.[1]
     return pet ? cards.find((c) => c.pet?.id === pet) : undefined
   }
-  /** Explicit display may cover passive review notices, without acknowledging them. */
+  /** Explicit display covers every agent alert, without acknowledging any of them. */
   showManual(id: unknown) {
-    const reason = this.manualPause()
-    if (reason) throw new Error(reason + '，处理后可立即展示；现在可以先预览')
     const card = this.resolveCard(id)
     if (!card) throw new Error('内容已过期，请重新选择')
     this.active = card
@@ -448,6 +491,12 @@ export class AmbientService {
     if (this.stopped) return
     this.resetDay()
     this.syncHolidays()
+    // A pinned pet changes mood and a pinned plugin steps on; tell the device when it does.
+    const pinnedId = this.pinnedCard()?.id
+    if (pinnedId !== this.pinnedId) {
+      this.pinnedId = pinnedId
+      this.changed()
+    }
     if (
       this.active &&
       (this.activeUntil <= this.now() ||

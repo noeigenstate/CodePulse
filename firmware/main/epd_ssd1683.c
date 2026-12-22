@@ -152,13 +152,6 @@ static esp_err_t epd_panel_wake_and_configure(void) {
   ESP_RETURN_ON_ERROR(
       epd_command_data(0x00, panel_setting, sizeof(panel_setting)), TAG,
       "PANEL_SETTING failed");
-#if defined(CODEPULSE_FULL_REFRESH_67HZ_TRIAL) && CODEPULSE_FULL_REFRESH_67HZ_TRIAL
-  /* UC8176 R30: M=7, N=3 plays the factory waveform at 67 Hz instead of the
-   * default 50 Hz (0x3C). Each pulse is shorter, so color must be checked. */
-  const uint8_t pll_67hz[] = {0x3B};
-  ESP_RETURN_ON_ERROR(epd_command_data(0x30, pll_67hz, sizeof(pll_67hz)), TAG,
-                      "PLL_CONTROL failed");
-#endif
 
   return ESP_OK;
 }

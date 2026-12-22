@@ -19,6 +19,8 @@
 typedef struct {
   bool initialized;
   bool faulted;
+  /* Set by the caller: the next update is a full refresh even when unchanged. */
+  bool force_full;
   bool previous_has_red, has_runtime_full;
   uint32_t red_checksum;
   int64_t last_full_ms;

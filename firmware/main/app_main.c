@@ -113,6 +113,10 @@ static void refresh_dashboard(
   const bool manual = request == PANEL_CONFIG_APPLIED || request == PANEL_SHORT_PRESS ||
                       request == PANEL_EXPLICIT_DISPLAY;
   if (manual) s_manual_sync_pending = true;
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  /* The user pressed to refresh: never answer with a silent "unchanged". */
+  if (request == PANEL_SHORT_PRESS) s_quiet_display.force_full = true;
+#endif
   const int64_t now = esp_timer_get_time() / 1000;
   (void)display_sync_evaluate(policy, now, model);
   codepulse_ui_model_t target;

@@ -26,11 +26,6 @@
 #include "quiet_dashboard.h"
 
 #define FRAME_BYTES EPD_CANVAS_BUFFER_SIZE
-#if defined(CODEPULSE_FULL_REFRESH_67HZ_TRIAL) && CODEPULSE_FULL_REFRESH_67HZ_TRIAL
-#define FULL_REFRESH_PLL 0x3Bu
-#else
-#define FULL_REFRESH_PLL 0x3Cu /* controller default: the driver leaves R30 alone */
-#endif
 
 static int64_t now_us, busy_until;
 static int dc_level = -1, cs_level = -1;
@@ -136,7 +131,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev, spi_transaction_t
       partial_mode = false;
     } else if (current_cmd == 0x12u) {
       if (psr_reg == 0x0Fu) {
-        CHECK(pll_reg == FULL_REFRESH_PLL);
+        CHECK(pll_reg == 0x3Cu); /* the driver leaves the controller default */
         ++clean_drives;
         calibration_marker = 0x51u;
         lut_tables_loaded = 0u;
@@ -178,7 +173,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev, spi_transaction_t
     CHECK(len == 1u);
     psr_reg = data[0];
   } else if (current_cmd == 0x30u) {
-    CHECK(len == 1u && data[0] == (psr_reg == 0x0Fu ? 0x3Bu : 0x3Au));
+    CHECK(len == 1u && data[0] == 0x3Au);
     pll_reg = data[0];
     ++pll_writes;
   } else if (current_cmd == 0x50u) {
@@ -531,6 +526,13 @@ static void test_dashboard_integration(void) {
     CHECK(quiet_dashboard_update(&state, &c, &m, now + 1000, &res) == ESP_OK);
     CHECK(!res.changed && !res.full && clean_drives == expected);
   }
+  /* A button press refreshes an unchanged screen exactly once. */
+  state.force_full = true;
+  CHECK(quiet_dashboard_update(&state, &c, &m, now, &res) == ESP_OK);
+  CHECK(res.changed && res.full && !res.content_full && clean_drives == ++expected);
+  CHECK(!state.force_full && state.last_clean_ms >= now);
+  CHECK(quiet_dashboard_update(&state, &c, &m, now + 1000, &res) == ESP_OK);
+  CHECK(!res.changed && clean_drives == expected);
   CHECK(bwr_drives == 0u && quiet_bw_drives == 0u);
 #else
   /* Task 0 needs permission -> red badge + red meta -> dynamic BWR Crisp860A! */

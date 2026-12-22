@@ -486,7 +486,7 @@ esp_err_t quiet_dashboard_update(quiet_dashboard_t *s, epd_canvas_t *c,
   /* Monotonic boot clock; the first full refresh of this boot seeds it. */
   const bool clean_due =
       s->initialized && now_ms - s->last_clean_ms >= CODEPULSE_CLEAN_REFRESH_MS;
-  if (!s->initialized || clean_due) {
+  if (!s->initialized || clean_due || s->force_full) {
     r->full = r->changed = true;
     r->height = BOARD_EPD_HEIGHT;
     err = epd_ssd1683_refresh(c, &r->timing.total_ms);
@@ -553,6 +553,7 @@ esp_err_t quiet_dashboard_update(quiet_dashboard_t *s, epd_canvas_t *c,
     s->previous_has_red = has_red;
     s->red_checksum = checksum;
     s->initialized = true;
+    s->force_full = false;
   } else
     s->faulted = true;
   return err;

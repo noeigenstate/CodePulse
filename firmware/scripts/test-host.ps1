@@ -70,11 +70,10 @@ try {
         if ($LASTEXITCODE -ne 0) { throw 'Offline status compilation failed.' }
         & (Join-Path $buildRoot $offlineExe)
         if ($LASTEXITCODE -ne 0) { throw 'Offline status regression failed.' }
-        foreach ($profile in @('0-0', '1-0', '1-1')) { # connect-first, 67 Hz trial
-            $connectFirst, $trial67 = $profile -split '-'
-            $crispExe = 'test-red-crisp-' + $ndebug + '-' + $profile + '.exe'
+        foreach ($connectFirst in @(0, 1)) {
+            $crispExe = 'test-red-crisp-' + $ndebug + '-' + $connectFirst + '.exe'
             & cl.exe /nologo /std:c11 /utf-8 /W4 /WX /D_CRT_SECURE_NO_WARNINGS `
-                /DCODEPULSE_QUIET_PAIR150_TRIAL=1 /DCODEPULSE_QUIET_RECT_TRIAL=1 /DCODEPULSE_QUIET_RED_CRISP_TRIAL=1 ("/DCODEPULSE_CONNECT_FIRST=" + $connectFirst) ("/DCODEPULSE_FULL_REFRESH_67HZ_TRIAL=" + $trial67) @defines `
+                /DCODEPULSE_QUIET_PAIR150_TRIAL=1 /DCODEPULSE_QUIET_RECT_TRIAL=1 /DCODEPULSE_QUIET_RED_CRISP_TRIAL=1 ("/DCODEPULSE_CONNECT_FIRST=" + $connectFirst) @defines `
                 ('/I' + (Join-Path $firmwareRoot 'tests/panel/include')) `
                 ('/I' + (Join-Path $firmwareRoot 'experiments/epd-quiet-probe/tests')) `
                 ('/I' + (Join-Path $firmwareRoot 'main')) ('/I' + (Join-Path $firmwareRoot 'tests/vendor/miniz')) `

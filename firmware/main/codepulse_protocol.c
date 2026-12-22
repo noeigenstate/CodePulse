@@ -833,6 +833,11 @@ esp_err_t codepulse_protocol_parse(const char *json, size_t length,
 
   if (!parse_display(root, parsed)) goto cleanup;
   if (!parse_ambient(root, &parsed->ambient)) goto cleanup;
+  /* Optional pacing hint: a malformed value only loses the immediate refresh. */
+  const cJSON *requested = cJSON_GetObjectItemCaseSensitive(root, "displayRequestedAt");
+  if (cJSON_IsNumber(requested) && requested->valuedouble > 0 &&
+      requested->valuedouble <= 9007199254740991.0)
+    parsed->display_requested_at = (uint64_t)requested->valuedouble;
   parsed->valid = true;
   *status = *parsed;
   result = ESP_OK;
@@ -850,6 +855,7 @@ void codepulse_remote_apply(const codepulse_remote_status_t *remote,
   if (!model) return;
   model->ambient = NULL;
   model->ambient_id[0] = 0;
+  model->display_requested_at = remote && remote->valid ? remote->display_requested_at : 0;
   if (remote != NULL && remote->valid) {
     const size_t count = remote->agent_count > CODEPULSE_UI_MAX_AGENTS
                              ? CODEPULSE_UI_MAX_AGENTS

@@ -15,6 +15,12 @@
 #define CODEPULSE_SECONDARY_REFRESH_MIN_MS 900000
 #define CODEPULSE_QUOTA_REFRESH_MIN_MS 120000
 #define CODEPULSE_SECONDARY_QUIET_MS 60000
+/* Panel maker guidance: at least 180 s between refreshes. The connect-first
+ * build drives a 17 s full refresh for every change, so automatic changes wait
+ * and coalesce; a display choice made by the user goes through at once. */
+#define CODEPULSE_REFRESH_MIN_INTERVAL_MS 180000
+/* A choice that changed nothing visible must not exempt a later change. */
+#define CODEPULSE_USER_REQUEST_WINDOW_MS 60000
 #define CODEPULSE_TEMPERATURE_DELTA_C 1.0f
 #define CODEPULSE_HUMIDITY_DELTA_RH 5.0f
 #define CODEPULSE_BATTERY_DELTA_PERCENT 10
@@ -43,9 +49,15 @@ typedef struct {
   bool observed;
   bool candidate_connected;
   int64_t connectivity_since_ms;
+  bool driven;
+  int64_t last_drive_ms;
+  uint64_t seen_request;
+  bool user_requested;
+  int64_t user_request_ms;
 } display_sync_policy_t;
 
-/* Work state/configuration changes remain immediate. Activity substates share
+/* Work state/configuration changes have no pacing of their own; only the
+ * connect-first minimum refresh interval delays them. Activity substates share
  * one visible state; quotas and peripheral telemetry have independent pacing.
  * A held content card remains optically static until replaced or interrupted. */
 display_sync_reason_t display_sync_evaluate(display_sync_policy_t *policy,
@@ -54,6 +66,8 @@ display_sync_reason_t display_sync_evaluate(display_sync_policy_t *policy,
 void display_sync_record_attempt(display_sync_policy_t *policy, int64_t now_ms,
                                  const codepulse_ui_model_t *model,
                                  bool success);
+/* Call once per completed waveform (never for an unchanged frame). */
+void display_sync_record_drive(display_sync_policy_t *policy, int64_t now_ms);
 const char *display_sync_reason_name(display_sync_reason_t reason);
 
 /* Build the actual target: latest semantic states and independently paced

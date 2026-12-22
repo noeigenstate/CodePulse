@@ -186,6 +186,14 @@ static void test_ambient_extension(void) {
   codepulse_remote_apply(&remote, &model);
   assert(!model.ambient && !model.ambient_id[0]);
   assert(display_sync_evaluate(&policy, 1002, &model) == DISPLAY_SYNC_LAYOUT);
+  const char *asked = "{\"protocolVersion\":1,\"revision\":\"desk3\",\"mainState\":\"idle\",\"agents\":[],\"displayRequestedAt\":1797861600123}";
+  assert(codepulse_protocol_parse(asked, strlen(asked), &remote) == ESP_OK);
+  codepulse_remote_apply(&remote, &model);
+  assert(model.display_requested_at == 1797861600123ull);
+  const char *vague = "{\"protocolVersion\":1,\"revision\":\"desk4\",\"mainState\":\"idle\",\"agents\":[],\"displayRequestedAt\":\"now\"}";
+  assert(codepulse_protocol_parse(vague, strlen(vague), &remote) == ESP_OK);
+  codepulse_remote_apply(&remote, &model);
+  assert(model.display_requested_at == 0);
   const codepulse_remote_status_t before = remote;
   const char *bad = "{\"protocolVersion\":1,\"revision\":\"desk2\",\"mainState\":\"idle\",\"agents\":[],\"ambient\":{\"id\":\"news1\",\"source\":\"x\",\"text\":\"x\",\"imageHex\":\"zz\"}}";
   assert(codepulse_protocol_parse(bad, strlen(bad), &remote) == ESP_ERR_INVALID_RESPONSE);

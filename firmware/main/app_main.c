@@ -147,6 +147,7 @@ static void refresh_dashboard(
            result.timing.x, result.timing.width);
   }
   display_sync_record_attempt(policy, esp_timer_get_time() / 1000, &target, err == ESP_OK);
+  if (result.changed) display_sync_record_drive(policy, esp_timer_get_time() / 1000);
   if (err != ESP_OK) {
     /* Optical OLD may be wrong, and HV shutdown may have failed. Stop instead
      * of retrying/full flashing; release board supply through the safe path. */

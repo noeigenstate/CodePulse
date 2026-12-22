@@ -116,6 +116,8 @@ typedef struct {
    * into model/target/history on the small MCU task stack. */
   const codepulse_ambient_t *ambient;
   char ambient_id[25];
+  /* Host time of the user's latest display choice; 0 when unknown. */
+  uint64_t display_requested_at;
   codepulse_display_config_t display;
   codepulse_ui_thread_t threads[CODEPULSE_UI_MAX_THREADS];
   size_t thread_count;

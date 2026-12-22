@@ -112,13 +112,18 @@ static void observe(display_sync_policy_t *p, int64_t now,
     p->candidate_connected = m->wifi_connected;
     p->connectivity_since_ms = now;
   }
+  /* Newer only: losing and regaining the host must not replay an old choice. */
+  if (m->display_requested_at > p->seen_request) {
+    p->seen_request = m->display_requested_at;
+    p->user_requested = p->observed;
+    p->user_request_ms = now;
+  }
   p->observed = true;
 }
 
-display_sync_reason_t display_sync_evaluate(display_sync_policy_t *policy,
+static display_sync_reason_t pending_reason(const display_sync_policy_t *policy,
                                             int64_t now_ms,
                                             const codepulse_ui_model_t *model) {
-  observe(policy, now_ms, model);
   /* A failed optical OLD baseline is unsafe to reuse. Runtime shuts down;
    * this latch also prevents any caller from silently retrying/full flashing. */
   if (policy->attempted && (!policy->displayed_valid || now_ms < policy->last_attempt_ms)) {
@@ -198,6 +203,31 @@ display_sync_reason_t display_sync_evaluate(display_sync_policy_t *policy,
     return DISPLAY_SYNC_BATTERY;
   }
   return DISPLAY_SYNC_NONE;
+}
+
+display_sync_reason_t display_sync_evaluate(display_sync_policy_t *policy,
+                                            int64_t now_ms,
+                                            const codepulse_ui_model_t *model) {
+  observe(policy, now_ms, model);
+  const display_sync_reason_t reason = pending_reason(policy, now_ms, model);
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  const bool user_choice =
+      (policy->user_requested &&
+       !elapsed(now_ms, policy->user_request_ms, CODEPULSE_USER_REQUEST_WINDOW_MS)) ||
+      !same_config(&model->display, &policy->displayed.display);
+  /* The change stays pending: the next evaluation compares the newest model
+   * with the screen again, so one refresh shows only the latest state. */
+  if (reason != DISPLAY_SYNC_RECOVERY && !user_choice && policy->driven &&
+      !elapsed(now_ms, policy->last_drive_ms, CODEPULSE_REFRESH_MIN_INTERVAL_MS))
+    return DISPLAY_SYNC_NONE;
+#endif
+  return reason;
+}
+
+void display_sync_record_drive(display_sync_policy_t *policy, int64_t now_ms) {
+  policy->driven = true;
+  policy->last_drive_ms = now_ms;
+  policy->user_requested = false;
 }
 
 void display_sync_record_attempt(display_sync_policy_t *policy, int64_t now_ms,

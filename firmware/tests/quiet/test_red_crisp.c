@@ -26,6 +26,11 @@
 #include "quiet_dashboard.h"
 
 #define FRAME_BYTES EPD_CANVAS_BUFFER_SIZE
+#if defined(CODEPULSE_FULL_REFRESH_67HZ_TRIAL) && CODEPULSE_FULL_REFRESH_67HZ_TRIAL
+#define FULL_REFRESH_PLL 0x3Bu
+#else
+#define FULL_REFRESH_PLL 0x3Cu /* controller default: the driver leaves R30 alone */
+#endif
 
 static int64_t now_us, busy_until;
 static int dc_level = -1, cs_level = -1;
@@ -131,6 +136,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev, spi_transaction_t
       partial_mode = false;
     } else if (current_cmd == 0x12u) {
       if (psr_reg == 0x0Fu) {
+        CHECK(pll_reg == FULL_REFRESH_PLL);
         ++clean_drives;
         calibration_marker = 0x51u;
         lut_tables_loaded = 0u;
@@ -172,7 +178,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev, spi_transaction_t
     CHECK(len == 1u);
     psr_reg = data[0];
   } else if (current_cmd == 0x30u) {
-    CHECK(len == 1u && data[0] == 0x3Au);
+    CHECK(len == 1u && data[0] == (psr_reg == 0x0Fu ? 0x3Bu : 0x3Au));
     pll_reg = data[0];
     ++pll_writes;
   } else if (current_cmd == 0x50u) {
@@ -621,11 +627,78 @@ static void test_dashboard_integration(void) {
   (void)px_ink;
 }
 
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+/* Automatic changes keep 180 s between refreshes; the user's choice does not wait. */
+static void test_refresh_interval(void) {
+  const int64_t gap = CODEPULSE_REFRESH_MIN_INTERVAL_MS;
+  codepulse_ui_model_t m = sample_model();
+  m.display_requested_at = 100;
+  display_sync_policy_t p = {0};
+  CHECK(display_sync_evaluate(&p, 0, &m) == DISPLAY_SYNC_RECOVERY);
+  display_sync_record_attempt(&p, 1000, &m, true);
+  display_sync_record_drive(&p, 1000);
+
+  /* An alert waits, stays pending and shows the newest state when due. */
+  m.threads[0].state = CODEPULSE_UI_AGENT_WAITING;
+  m.threads[0].level = CODEPULSE_LEVEL_ACTION;
+  CHECK(display_sync_evaluate(&p, 1001, &m) == DISPLAY_SYNC_NONE);
+  m.threads[0].state = CODEPULSE_UI_AGENT_ERROR;
+  m.threads[0].level = CODEPULSE_LEVEL_FAULT;
+  CHECK(display_sync_evaluate(&p, 999 + gap, &m) == DISPLAY_SYNC_NONE);
+  CHECK(display_sync_evaluate(&p, 1000 + gap, &m) == DISPLAY_SYNC_ATTENTION);
+
+  /* A frame that drove nothing does not restart the interval. */
+  display_sync_record_attempt(&p, 1000 + gap, &m, true);
+  m.threads[0].state = CODEPULSE_UI_AGENT_RUNNING;
+  m.threads[0].level = CODEPULSE_LEVEL_ACTIVE;
+  CHECK(display_sync_evaluate(&p, 1001 + gap, &m) == DISPLAY_SYNC_AGENT_STATE);
+  int64_t now = 2000 + gap;
+  display_sync_record_attempt(&p, now, &m, true);
+  display_sync_record_drive(&p, now);
+
+  /* A card that changes by itself waits, even when it is a pinned one. */
+  codepulse_ambient_t pet = {.id = "pet-idle", .manual = true};
+  m.ambient = &pet;
+  strcpy(m.ambient_id, "pet-idle");
+  CHECK(display_sync_evaluate(&p, now + 1, &m) == DISPLAY_SYNC_NONE);
+
+  /* The user's choice goes through at once, but exempts only one refresh. */
+  m.display_requested_at = 101;
+  CHECK(display_sync_evaluate(&p, now + 2, &m) == DISPLAY_SYNC_LAYOUT);
+  display_sync_record_attempt(&p, now + 2, &m, true);
+  display_sync_record_drive(&p, now + 2);
+  strcpy(m.ambient_id, "pet-busy");
+  CHECK(display_sync_evaluate(&p, now + 3, &m) == DISPLAY_SYNC_NONE);
+
+  /* Losing the host and seeing the same choice again is not a new choice. */
+  m.display_requested_at = 0;
+  CHECK(display_sync_evaluate(&p, now + 4, &m) == DISPLAY_SYNC_NONE);
+  m.display_requested_at = 101;
+  CHECK(display_sync_evaluate(&p, now + 5, &m) == DISPLAY_SYNC_NONE);
+
+  /* A choice without a visible effect expires instead of exempting a later change. */
+  strcpy(m.ambient_id, "pet-idle");
+  m.display_requested_at = 102;
+  CHECK(display_sync_evaluate(&p, now + 6, &m) == DISPLAY_SYNC_NONE);
+  strcpy(m.ambient_id, "pet-busy");
+  CHECK(display_sync_evaluate(&p, now + 5 + CODEPULSE_USER_REQUEST_WINDOW_MS, &m) == DISPLAY_SYNC_LAYOUT);
+  CHECK(display_sync_evaluate(&p, now + 6 + CODEPULSE_USER_REQUEST_WINDOW_MS, &m) == DISPLAY_SYNC_NONE);
+
+  /* Display settings are always a user choice, also from an older desktop. */
+  m.display.inverted = !m.display.inverted;
+  CHECK(display_sync_evaluate(&p, now + 7 + CODEPULSE_USER_REQUEST_WINDOW_MS, &m) == DISPLAY_SYNC_LAYOUT);
+}
+#endif
+
 int main(void) {
   CHECK(display_text_init());
   test_lut_tables();
   test_driver_routing_and_faults();
   test_dashboard_integration();
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  test_refresh_interval();
+  puts("PASS: connect-first full refresh for every change, 180 s automatic interval, immediate user choice");
+#endif
   puts("PASS: ProductionRed68 CRISP_860_A + .43 LUTs, PT_SCAN=1, 3px glyph holes, mixed 2-pass routing, scene change official full refresh, 24h clean refresh, static-red HOLD, SPI fault latching, and quiet_dashboard transitions");
   return 0;
 }

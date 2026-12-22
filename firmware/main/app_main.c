@@ -129,7 +129,7 @@ static void refresh_dashboard(
     /* Full refresh returns only the total. Do not report zero-valued quiet
      * metrics as BUSY observations for this path. */
     ESP_LOGI(TAG, "dashboard mode=%s total=%" PRIu32 " result=%s",
-             result.red_full ? "red_full" : (result.scene ? "scene_full" : "clean_baseline"),
+             result.red_full ? "red_full" : (result.content_full ? "content_full" : "clean_baseline"),
              result.timing.total_ms, esp_err_to_name(err));
   } else {
     ESP_LOGI(TAG, "dashboard mode=%s y=%u height=%u total=%" PRIu32

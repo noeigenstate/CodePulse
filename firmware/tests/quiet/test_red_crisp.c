@@ -501,6 +501,32 @@ static void test_dashboard_integration(void) {
   CHECK(res.full && !res.red_full && !res.red_crisp && res.changed);
   CHECK(clean_drives == 1u && bwr_drives == 0u && quiet_bw_drives == 0u);
 
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  /* The connect-first product never uses a fast waveform: every changed frame,
+   * however small, is one official full refresh; an unchanged one drives nothing. */
+  unsigned expected = 1u;
+  int64_t now = 1000;
+  for (unsigned step = 0; step < 5u; ++step, now += 60000) {
+    switch (step) {
+    case 0: m.agents[0].weekly_percent = 30; break;          /* small BW */
+    case 1: m.threads[0].state = CODEPULSE_UI_AGENT_WAITING; /* enter red */
+            m.threads[0].level = CODEPULSE_LEVEL_ACTION; break;
+    case 2: strcpy(m.threads[1].title, "Review PR updated"); break; /* BW beside red */
+    case 3: m.threads[0].state = CODEPULSE_UI_AGENT_RUNNING; /* leave red */
+            m.threads[0].level = CODEPULSE_LEVEL_ACTIVE; break;
+    default: m.display.valid = true;                         /* whole picture */
+             m.display.inverted = true; break;
+    }
+    CHECK(quiet_dashboard_update(&state, &c, &m, now, &res) == ESP_OK);
+    CHECK(res.changed && res.full && res.content_full && !res.red_crisp && !res.red_full);
+    CHECK(res.height == BOARD_EPD_HEIGHT && clean_drives == ++expected);
+    CHECK(state.previous_has_red == (step == 1u || step == 2u));
+    CHECK(state.last_clean_ms >= now);
+    CHECK(quiet_dashboard_update(&state, &c, &m, now + 1000, &res) == ESP_OK);
+    CHECK(!res.changed && !res.full && clean_drives == expected);
+  }
+  CHECK(bwr_drives == 0u && quiet_bw_drives == 0u);
+#else
   /* Task 0 needs permission -> red badge + red meta -> dynamic BWR Crisp860A! */
   m.threads[0].state = CODEPULSE_UI_AGENT_WAITING;
   m.threads[0].level = CODEPULSE_LEVEL_ACTION;
@@ -560,7 +586,7 @@ static void test_dashboard_integration(void) {
     m.display.valid = true;
     m.display.inverted = !m.display.inverted;
     CHECK(quiet_dashboard_update(&state, &c, &m, 6500, &res) == ESP_OK);
-    CHECK(res.full && res.scene && !res.red_full && res.changed && res.height == BOARD_EPD_HEIGHT);
+    CHECK(res.full && res.content_full && !res.red_full && res.changed && res.height == BOARD_EPD_HEIGHT);
     CHECK(clean_drives == clean_scene + 1u && bwr_drives == bwr_scene && quiet_bw_drives == bw_scene);
     CHECK(state.last_clean_ms >= 6500);
   }
@@ -573,7 +599,8 @@ static void test_dashboard_integration(void) {
   m.agents[0].weekly_percent = 32;
   const int64_t due = state.last_clean_ms + CODEPULSE_CLEAN_REFRESH_MS;
   CHECK(quiet_dashboard_update(&state, &c, &m, due, &res) == ESP_OK);
-  CHECK(res.full && !res.scene && clean_drives == clean_before + 1u && state.last_clean_ms >= due);
+  CHECK(res.full && !res.content_full && clean_drives == clean_before + 1u && state.last_clean_ms >= due);
+#endif
 
   /* Driver failure latches dashboard fault without corrupting previous planes. */
   uint8_t saved_prev[FRAME_BYTES], saved_prev_red[FRAME_BYTES];

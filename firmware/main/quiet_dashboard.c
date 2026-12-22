@@ -514,8 +514,8 @@ esp_err_t quiet_dashboard_update(quiet_dashboard_t *s, epd_canvas_t *c,
       for (uint8_t d = (uint8_t)((c->black[i] ^ s->previous[i]) | (c->red[i] ^ s->previous_red[i]));
            d != 0u; d &= (uint8_t)(d - 1u))
         changed_pixels++;
-    if (changed_pixels >= CODEPULSE_SCENE_CHANGE_PIXELS) {
-      r->full = r->scene = true;
+    if (changed_pixels >= CODEPULSE_FULL_REFRESH_PIXELS) {
+      r->full = r->content_full = true;
       r->height = BOARD_EPD_HEIGHT;
       err = epd_ssd1683_refresh(c, &r->timing.total_ms);
     } else

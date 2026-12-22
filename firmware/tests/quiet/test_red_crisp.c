@@ -131,6 +131,7 @@ esp_err_t spi_device_polling_transmit(spi_device_handle_t dev, spi_transaction_t
       partial_mode = false;
     } else if (current_cmd == 0x12u) {
       if (psr_reg == 0x0Fu) {
+        CHECK(pll_reg == 0x3Cu); /* the driver leaves the controller default */
         ++clean_drives;
         calibration_marker = 0x51u;
         lut_tables_loaded = 0u;
@@ -501,6 +502,39 @@ static void test_dashboard_integration(void) {
   CHECK(res.full && !res.red_full && !res.red_crisp && res.changed);
   CHECK(clean_drives == 1u && bwr_drives == 0u && quiet_bw_drives == 0u);
 
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  /* The connect-first product never uses a fast waveform: every changed frame,
+   * however small, is one official full refresh; an unchanged one drives nothing. */
+  unsigned expected = 1u;
+  int64_t now = 1000;
+  for (unsigned step = 0; step < 5u; ++step, now += 60000) {
+    switch (step) {
+    case 0: m.agents[0].weekly_percent = 30; break;          /* small BW */
+    case 1: m.threads[0].state = CODEPULSE_UI_AGENT_WAITING; /* enter red */
+            m.threads[0].level = CODEPULSE_LEVEL_ACTION; break;
+    case 2: strcpy(m.threads[1].title, "Review PR updated"); break; /* BW beside red */
+    case 3: m.threads[0].state = CODEPULSE_UI_AGENT_RUNNING; /* leave red */
+            m.threads[0].level = CODEPULSE_LEVEL_ACTIVE; break;
+    default: m.display.valid = true;                         /* whole picture */
+             m.display.inverted = true; break;
+    }
+    CHECK(quiet_dashboard_update(&state, &c, &m, now, &res) == ESP_OK);
+    CHECK(res.changed && res.full && res.content_full && !res.red_crisp && !res.red_full);
+    CHECK(res.height == BOARD_EPD_HEIGHT && clean_drives == ++expected);
+    CHECK(state.previous_has_red == (step == 1u || step == 2u));
+    CHECK(state.last_clean_ms >= now);
+    CHECK(quiet_dashboard_update(&state, &c, &m, now + 1000, &res) == ESP_OK);
+    CHECK(!res.changed && !res.full && clean_drives == expected);
+  }
+  /* A button press refreshes an unchanged screen exactly once. */
+  state.force_full = true;
+  CHECK(quiet_dashboard_update(&state, &c, &m, now, &res) == ESP_OK);
+  CHECK(res.changed && res.full && !res.content_full && clean_drives == ++expected);
+  CHECK(!state.force_full && state.last_clean_ms >= now);
+  CHECK(quiet_dashboard_update(&state, &c, &m, now + 1000, &res) == ESP_OK);
+  CHECK(!res.changed && clean_drives == expected);
+  CHECK(bwr_drives == 0u && quiet_bw_drives == 0u);
+#else
   /* Task 0 needs permission -> red badge + red meta -> dynamic BWR Crisp860A! */
   m.threads[0].state = CODEPULSE_UI_AGENT_WAITING;
   m.threads[0].level = CODEPULSE_LEVEL_ACTION;
@@ -560,7 +594,7 @@ static void test_dashboard_integration(void) {
     m.display.valid = true;
     m.display.inverted = !m.display.inverted;
     CHECK(quiet_dashboard_update(&state, &c, &m, 6500, &res) == ESP_OK);
-    CHECK(res.full && res.scene && !res.red_full && res.changed && res.height == BOARD_EPD_HEIGHT);
+    CHECK(res.full && res.content_full && !res.red_full && res.changed && res.height == BOARD_EPD_HEIGHT);
     CHECK(clean_drives == clean_scene + 1u && bwr_drives == bwr_scene && quiet_bw_drives == bw_scene);
     CHECK(state.last_clean_ms >= 6500);
   }
@@ -573,7 +607,8 @@ static void test_dashboard_integration(void) {
   m.agents[0].weekly_percent = 32;
   const int64_t due = state.last_clean_ms + CODEPULSE_CLEAN_REFRESH_MS;
   CHECK(quiet_dashboard_update(&state, &c, &m, due, &res) == ESP_OK);
-  CHECK(res.full && !res.scene && clean_drives == clean_before + 1u && state.last_clean_ms >= due);
+  CHECK(res.full && !res.content_full && clean_drives == clean_before + 1u && state.last_clean_ms >= due);
+#endif
 
   /* Driver failure latches dashboard fault without corrupting previous planes. */
   uint8_t saved_prev[FRAME_BYTES], saved_prev_red[FRAME_BYTES];
@@ -594,11 +629,78 @@ static void test_dashboard_integration(void) {
   (void)px_ink;
 }
 
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+/* Automatic changes keep 180 s between refreshes; the user's choice does not wait. */
+static void test_refresh_interval(void) {
+  const int64_t gap = CODEPULSE_REFRESH_MIN_INTERVAL_MS;
+  codepulse_ui_model_t m = sample_model();
+  m.display_requested_at = 100;
+  display_sync_policy_t p = {0};
+  CHECK(display_sync_evaluate(&p, 0, &m) == DISPLAY_SYNC_RECOVERY);
+  display_sync_record_attempt(&p, 1000, &m, true);
+  display_sync_record_drive(&p, 1000);
+
+  /* An alert waits, stays pending and shows the newest state when due. */
+  m.threads[0].state = CODEPULSE_UI_AGENT_WAITING;
+  m.threads[0].level = CODEPULSE_LEVEL_ACTION;
+  CHECK(display_sync_evaluate(&p, 1001, &m) == DISPLAY_SYNC_NONE);
+  m.threads[0].state = CODEPULSE_UI_AGENT_ERROR;
+  m.threads[0].level = CODEPULSE_LEVEL_FAULT;
+  CHECK(display_sync_evaluate(&p, 999 + gap, &m) == DISPLAY_SYNC_NONE);
+  CHECK(display_sync_evaluate(&p, 1000 + gap, &m) == DISPLAY_SYNC_ATTENTION);
+
+  /* A frame that drove nothing does not restart the interval. */
+  display_sync_record_attempt(&p, 1000 + gap, &m, true);
+  m.threads[0].state = CODEPULSE_UI_AGENT_RUNNING;
+  m.threads[0].level = CODEPULSE_LEVEL_ACTIVE;
+  CHECK(display_sync_evaluate(&p, 1001 + gap, &m) == DISPLAY_SYNC_AGENT_STATE);
+  int64_t now = 2000 + gap;
+  display_sync_record_attempt(&p, now, &m, true);
+  display_sync_record_drive(&p, now);
+
+  /* A card that changes by itself waits, even when it is a pinned one. */
+  codepulse_ambient_t pet = {.id = "pet-idle", .manual = true};
+  m.ambient = &pet;
+  strcpy(m.ambient_id, "pet-idle");
+  CHECK(display_sync_evaluate(&p, now + 1, &m) == DISPLAY_SYNC_NONE);
+
+  /* The user's choice goes through at once, but exempts only one refresh. */
+  m.display_requested_at = 101;
+  CHECK(display_sync_evaluate(&p, now + 2, &m) == DISPLAY_SYNC_LAYOUT);
+  display_sync_record_attempt(&p, now + 2, &m, true);
+  display_sync_record_drive(&p, now + 2);
+  strcpy(m.ambient_id, "pet-busy");
+  CHECK(display_sync_evaluate(&p, now + 3, &m) == DISPLAY_SYNC_NONE);
+
+  /* Losing the host and seeing the same choice again is not a new choice. */
+  m.display_requested_at = 0;
+  CHECK(display_sync_evaluate(&p, now + 4, &m) == DISPLAY_SYNC_NONE);
+  m.display_requested_at = 101;
+  CHECK(display_sync_evaluate(&p, now + 5, &m) == DISPLAY_SYNC_NONE);
+
+  /* A choice without a visible effect expires instead of exempting a later change. */
+  strcpy(m.ambient_id, "pet-idle");
+  m.display_requested_at = 102;
+  CHECK(display_sync_evaluate(&p, now + 6, &m) == DISPLAY_SYNC_NONE);
+  strcpy(m.ambient_id, "pet-busy");
+  CHECK(display_sync_evaluate(&p, now + 5 + CODEPULSE_USER_REQUEST_WINDOW_MS, &m) == DISPLAY_SYNC_LAYOUT);
+  CHECK(display_sync_evaluate(&p, now + 6 + CODEPULSE_USER_REQUEST_WINDOW_MS, &m) == DISPLAY_SYNC_NONE);
+
+  /* Display settings are always a user choice, also from an older desktop. */
+  m.display.inverted = !m.display.inverted;
+  CHECK(display_sync_evaluate(&p, now + 7 + CODEPULSE_USER_REQUEST_WINDOW_MS, &m) == DISPLAY_SYNC_LAYOUT);
+}
+#endif
+
 int main(void) {
   CHECK(display_text_init());
   test_lut_tables();
   test_driver_routing_and_faults();
   test_dashboard_integration();
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+  test_refresh_interval();
+  puts("PASS: connect-first full refresh for every change, 180 s automatic interval, immediate user choice");
+#endif
   puts("PASS: ProductionRed68 CRISP_860_A + .43 LUTs, PT_SCAN=1, 3px glyph holes, mixed 2-pass routing, scene change official full refresh, 24h clean refresh, static-red HOLD, SPI fault latching, and quiet_dashboard transitions");
   return 0;
 }

@@ -24,6 +24,7 @@ typedef struct {
 
 typedef struct {
   codepulse_ambient_t ambient;
+  uint64_t display_requested_at;
   codepulse_display_config_t display;
   codepulse_ui_thread_t threads[CODEPULSE_UI_MAX_THREADS];
   size_t thread_count;

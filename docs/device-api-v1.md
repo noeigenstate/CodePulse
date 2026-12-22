@@ -335,6 +335,14 @@ response revision. Non-booleans are rejected by new firmware. Older firmware
 ignores it and still suppresses content while review notices exist; update
 firmware to enable the new behavior.
 
+### Time of the user's display choice (connect-first firmware 0.0.82+)
+
+`displayRequestedAt` is an optional top-level number: the Unix time in milliseconds at which
+the user last chose what the screen shows or how it looks. It is absent until the first choice
+after the desktop starts, and is part of `revision`. The firmware keeps at least 180 seconds
+between automatic refreshes; a newer `displayRequestedAt` lets the next visible change through
+at once. The exemption covers one refresh and expires after 60 seconds. Old firmware ignores it.
+
 ### Red ink for ambient images (firmware 0.0.27+)
 
 `ambient.red` is an optional object that adds red to an ambient bitmap. The first

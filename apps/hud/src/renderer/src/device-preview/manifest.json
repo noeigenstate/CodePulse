@@ -37,13 +37,13 @@
     "main/codepulse_client.h": "1d8684cd59307d248a471c5a388162d86440edba9dbd0778a05daa8236dd05de",
     "main/codepulse_discovery.h": "d813fd2ec78270d10d535107790259da260959913027477523b60a221fe09846",
     "main/codepulse_life.h": "b3d1b9077bf425bbea877a1e2efd96dd80527adbf1e5e76811b69b3c0a2f760b",
-    "main/codepulse_protocol.c": "c86b664757ce47e74517c30cf36646e69dc28066caa23d01b654973f0cc5f21b",
-    "main/codepulse_protocol.h": "64a42f1c5d8bd306925e6f420430952024202a69846f78c92da32457c988b7f4",
-    "main/codepulse_ui.h": "1d8eeef9faa0f1aa102bef01715b5f5ae145d65ecf0c8f140fe1ad1447841687",
+    "main/codepulse_protocol.c": "ed965b7a35433faf296281d5d43c78c62830b59fa7387e1d84a66aded693caf8",
+    "main/codepulse_protocol.h": "f6c820a6302e89d107e82ac87da75a4fd4812754f56d96c9e158922fb7e3bbcb",
+    "main/codepulse_ui.h": "8a71ddf1aed69940e9e6b3117c517165d2adbd16080b0b2db6886fb2350d9c1f",
     "main/device_config.h": "ddfaebb04eb86cab47184535a9b54ffb1813c4646cc6c250545e954b7aa7647a",
     "main/device_identity.h": "00b0b458894a48080326b4f9d8b529f2fd35de0e883e34b9e491f5193d062251",
     "main/display_font_data.h": "5b17b18264e96eb87a1983668ef81a362fcc190453244c69d2c49e3027d1f378",
-    "main/display_sync_policy.h": "b8629be578b9c751eb8e758e2c018169fc798e647bf990c654cca24647154df3",
+    "main/display_sync_policy.h": "bf479f5c87e1a73514bc13e6a9f5829f766fca27ad415f2252063ec264b17a9e",
     "main/display_text.c": "b340383a9df821519fbdba6abea4e814fdcbcebeb59978c74ac2cc95b53b20cd",
     "main/display_text.h": "0625f64a930f4d119c293669f5b8d87ecbaff24293cb480c8b4fbddc00256ca2",
     "main/epd_canvas.c": "da62dd241fb59ec4041060a7a490fd357c1093d708cd3701bdf09e2240e96d07",
@@ -56,8 +56,8 @@
     "main/panel_start.h": "e6e9aeb8ee6d684ce4a868fe2e9ff29083ff2dd642ffeba42e0d24ead2c3d01f",
     "main/power_resume.h": "1e3b313a7b3ff8bec6450178441ed7753b5d02854e5dce66d90608751d10f860",
     "main/quiet_bwr_plan.h": "7187fbaa64863953772cf463cf973ca4a0f9644871d515cba1a378beb2b90cf9",
-    "main/quiet_dashboard.c": "9fef45bf2ae542faf225fc831f1cb9df442d2f6cc98c80644a7313c987968674",
-    "main/quiet_dashboard.h": "92cb5a9a1e37573dea64eaceb2e2e1d8845379672beb3ca1ca27cd0ec792b443",
+    "main/quiet_dashboard.c": "565ee12c136ce500a3952077b802f63a938761ecd822f58683dcaf8c2324d1e4",
+    "main/quiet_dashboard.h": "ce98a0c78ba44cad8b689698c672e4df4950907a83819d47da1ec839e849c696",
     "main/quiet_lut.h": "5d64b674b61d3bddfa37a9db1e71be793ef10a9251056c6fa74148ef1b57435f",
     "main/quiet_profile.h": "70eca7dd70c80b4406f817f6be6f4040092ebe4f8183161a6714f96cbae9fa48",
     "main/usb_provisioning.h": "96a5be267b10f2e88253191c98141a4a91dfdda78937f87255b187359a2d8646",
@@ -84,5 +84,5 @@
     "tests/vendor/miniz/miniz_tinfl.c": "9b7edc1fab708166e10f5e90a618a91c95a91496c4692e38160fdae810c1149a",
     "tests/vendor/miniz/miniz_tinfl.h": "040aad2d9ca23c487652c150277d950be12e72c5453ae1f7c6713ed2efd16b4e"
   },
-  "wasmSha256": "f511c00e8bcde5f41acd9ffcc2bb212420cc40026cf591b8bb38787167c3e7b3"
+  "wasmSha256": "fa943825f4418815e1ca26eb42f6e0ee556331d0300c0b135d6d5b111717847f"
 }

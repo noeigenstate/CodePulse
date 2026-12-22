@@ -93,6 +93,8 @@ export interface DeviceStatusV1 {
   ambient?: import('./ambient.js').DeviceAmbientCard
   /** Optional additive display extension; legacy firmware ignores it. */
   display?: import('./device-display.js').DeviceDisplayConfig
+  /** When the user last chose what the screen shows (Unix epoch ms); such a change is not paced. */
+  displayRequestedAt?: number
   threads?: import('./device-display.js').DeviceThreadV1[]
   threadTotal?: number
   protocolVersion: typeof DEVICE_PROTOCOL_VERSION

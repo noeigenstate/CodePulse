@@ -91,10 +91,12 @@ async function until(check: () => boolean | Promise<boolean>, description: strin
   throw new Error('Timeout: ' + description)
 }
 async function click(win: BrowserWindow, selector: string) {
-  assert.ok(
-    await win.webContents.executeJavaScript(
-      `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
-    ),
+  // A page opened by the previous click may still be rendering on a slow runner.
+  await until(
+    () =>
+      win.webContents.executeJavaScript(
+        `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
+      ),
     selector,
   )
   await win.webContents.executeJavaScript(
@@ -2270,7 +2272,7 @@ app.whenReady().then(async () => {
       'membership stays a draft',
     )
     await click(main, 'button[role=switch][aria-label="待办与提醒加入节目单"]')
-    await click(main, '.ink-row-main[aria-label="桌边内容"]')
+    await click(main, '.ink-row-main[aria-label="插件内容"]')
     await until(
       () => product.snapshot().view === 'plugins',
       'legacy desk-content entry settles on plugins',
@@ -2620,7 +2622,10 @@ app.whenReady().then(async () => {
         assert.equal(natural.k, preferred, 'unconstrained stage reaches preferred integer scale')
         const heights = (await main.webContents.executeJavaScript(`(() => {
           const stage=document.querySelector('.ink-preview-card');
-          const full=stage.getBoundingClientRect().height,short=full-150/devicePixelRatio;
+          // The card stretches to the playlist beside it; that spare room is not the picture's.
+          const picture=stage.querySelector('.device-preview-picture'),parts=[...picture.children].map((part)=>part.getBoundingClientRect()).filter((box)=>box.height>0);
+          const spare=Math.max(0,picture.getBoundingClientRect().height-(Math.max(...parts.map((box)=>box.bottom))-Math.min(...parts.map((box)=>box.top))));
+          const full=stage.getBoundingClientRect().height,short=full-spare-150/devicePixelRatio;
           stage.style.boxSizing='border-box';stage.style.height=short+'px';stage.style.overflow='hidden';
           return {full,short};
         })()`)) as { full: number; short: number }
@@ -3123,7 +3128,7 @@ app.whenReady().then(async () => {
       ),
       0,
     )
-    // 桌边内容: one category list whose rows carry the *Enabled rules; rules save by themselves.
+    // 插件内容: one category list whose rows carry the *Enabled rules; rules save by themselves.
     const TEMP = '临时展示 10 分钟'
     const category = (id: string) => openInstalledPlugins(main!, `local:${id}`)
     const openSettings = async () => {

@@ -187,8 +187,10 @@ See the ordering implementation in `packages/core/src/aggregate/device-thread-or
 ## Synchronization and limitations
 
 The host supports bounded, authenticated conditional status reads, woken by
-status or saved-configuration changes. Current firmware no longer imposes the
-historical three-minute task-state delay. A running panel operation finishes
+status or saved-configuration changes. Connect-first firmware 0.0.82+ keeps at
+least 180 seconds between automatic refreshes, because each one is a full
+refresh; a display choice made by the user is shown at once. Other firmware
+builds do not delay task states. A running panel operation finishes
 before the device consumes the newest snapshot. Small environmental changes
 do not independently refresh the screen. See [protocol](device-api-v1.md).
 

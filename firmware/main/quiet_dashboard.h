@@ -5,15 +5,22 @@
 #define CODEPULSE_RED_FULL_COOLDOWN_MS 120000
 /* Official 4.2" (B) guidance: refresh fully at least once every 24 hours. */
 #define CODEPULSE_CLEAN_REFRESH_MS (24LL * 60 * 60 * 1000)
-/* At least 10% of the 400x300 pixels changed: the picture was replaced (for
- * example work screen -> pet). Only the official full refresh erases the old
- * picture and shows true red; device photos of the fast waveforms showed
- * ghosting and grey red. */
-#define CODEPULSE_SCENE_CHANGE_PIXELS 12000u
+/* Changed pixels from which an update uses the official full refresh. Only
+ * that waveform erases the old picture and shows true red; device photos of
+ * the fast waveforms showed ghosting and grey red. The connect-first product
+ * build therefore never uses a fast waveform: one changed pixel is enough.
+ * Other builds switch at 10% of the 400x300 panel. */
+#if defined(CODEPULSE_CONNECT_FIRST) && CODEPULSE_CONNECT_FIRST
+#define CODEPULSE_FULL_REFRESH_PIXELS 1u
+#else
+#define CODEPULSE_FULL_REFRESH_PIXELS 12000u
+#endif
 
 typedef struct {
   bool initialized;
   bool faulted;
+  /* Set by the caller: the next update is a full refresh even when unchanged. */
+  bool force_full;
   bool previous_has_red, has_runtime_full;
   uint32_t red_checksum;
   int64_t last_full_ms;
@@ -27,7 +34,7 @@ typedef struct {
 
 typedef struct {
   bool full, changed, red_full;
-  bool scene; /* full refresh chosen because the picture changed as a whole */
+  bool content_full; /* full refresh chosen because enough pixels changed */
 #if defined(CODEPULSE_QUIET_RED_CRISP_TRIAL) && CODEPULSE_QUIET_RED_CRISP_TRIAL
   bool red_crisp;
 #endif

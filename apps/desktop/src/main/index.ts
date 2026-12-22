@@ -54,6 +54,7 @@ import {
   type InkScreenStatus,
 } from '@codepulse/shared'
 import { createDeviceDisplayProjector } from './device-display-projection.js'
+import { InkUserRequest } from './ink-request.js'
 import { readDeviceDisplayConfig, writeDeviceDisplayConfig } from './device-display-settings.js'
 import {
   openDb,
@@ -128,6 +129,7 @@ let productShell: ProductShell | undefined
 let inkStatusRuntime: InkStatusRuntime | undefined
 let inkLastSeenAt: number | null = null
 let inkUpdateBatch = 0
+const inkUserRequest = new InkUserRequest()
 let screenWorkbench: ScreenWorkbenchWindow | undefined
 let mainWindow: BrowserWindow | null = null
 let tray: TrayController | null = null
@@ -442,7 +444,7 @@ function projectDeviceDisplay(
   // Both preview and LAN transport consume the same retained, dismissed and ordered HUD source.
   const work = hudSurface?.snapshot() ?? snapshot
   return withAmbient(
-    deviceProjector(work, config),
+    inkUserRequest.stamp(deviceProjector(work, config)),
     includeAmbient
       ? selectDeskContent(
           assistantRuntime?.service.inkCard(work),
@@ -548,11 +550,12 @@ function applyInkRequest(request: unknown) {
 }
 
 function registerIpc(): void {
+  const inkIpc = inkUserRequest.track(ipcMain)
   ipcMain.handle('codepulse:ink-status-get', () => inkScreenStatus())
-  ipcMain.handle('codepulse:ink-apply', (_event, request: InkApplyRequest) =>
+  inkIpc.handle('codepulse:ink-apply', (_event, request: InkApplyRequest) =>
     applyInkRequest(request),
   )
-  ipcMain.handle('codepulse:ink-temporary-end', () => {
+  inkIpc.handle('codepulse:ink-temporary-end', () => {
     const ambient = ensureAmbientRuntime()
     inkUpdateBatch++
     try {
@@ -567,13 +570,13 @@ function registerIpc(): void {
     return inkScreenStatus()
   })
   registerAssistantIpc(
-    ipcMain,
+    inkIpc,
     () => ensureAssistantRuntime(),
     () => deviceDisplaySnapshot().status,
     () => ambientRuntime?.service.dismissTemporary(),
   )
   registerProductIpc(
-    ipcMain,
+    inkIpc,
     productShell!,
     screenWorkbench!,
     (plan) =>
@@ -611,7 +614,7 @@ function registerIpc(): void {
   })
   ipcMain.handle('codepulse:hud-preview', () => hudSurface?.snapshot() ?? null)
   registerAmbientIpc(
-    ipcMain,
+    inkIpc,
     {
       get service() {
         return ensureAmbientRuntime().service
@@ -627,7 +630,7 @@ function registerIpc(): void {
   ipcMain.handle('codepulse:get-device-display', (_event, preview: unknown) =>
     deviceDisplaySnapshot(preview),
   )
-  ipcMain.handle('codepulse:set-device-display', (_event, input: unknown) => {
+  inkIpc.handle('codepulse:set-device-display', (_event, input: unknown) => {
     writeDeviceDisplayConfig(join(app.getPath('userData'), 'device-display.json'), input)
     deviceServer?.notifyChanged()
     const snapshot = deviceDisplaySnapshot()

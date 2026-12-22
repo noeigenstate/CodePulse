@@ -91,10 +91,12 @@ async function until(check: () => boolean | Promise<boolean>, description: strin
   throw new Error('Timeout: ' + description)
 }
 async function click(win: BrowserWindow, selector: string) {
-  assert.ok(
-    await win.webContents.executeJavaScript(
-      `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
-    ),
+  // A page opened by the previous click may still be rendering on a slow runner.
+  await until(
+    () =>
+      win.webContents.executeJavaScript(
+        `Boolean(document.querySelector(${JSON.stringify(selector)}))`,
+      ),
     selector,
   )
   await win.webContents.executeJavaScript(

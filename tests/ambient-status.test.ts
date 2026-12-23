@@ -109,8 +109,10 @@ test('every card kind maps to its own category row, 元宝搜索 cards by topic'
   const of = (kind: AmbientCard['kind'], topic?: AmbientCard['topic']) =>
     cardCategory({ kind, topic })
   assert.deepEqual(
-    ['concept', 'prompt', 'pet', 'calendar', 'news'].map((kind) => of(kind as AmbientCard['kind'])),
-    ['concept', 'prompt', 'pet', 'calendar', 'news'],
+    ['concept', 'prompt', 'pet', 'calendar', 'clock', 'news'].map((kind) =>
+      of(kind as AmbientCard['kind']),
+    ),
+    ['concept', 'prompt', 'pet', 'calendar', 'clock', 'news'],
   )
   assert.deepEqual(
     [of('x'), of('meme'), of('image'), of('note')],

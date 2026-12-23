@@ -42,6 +42,18 @@ export function petMoodLabel(mood: unknown): { label: string; hint: string } {
 }
 export const AMBIENT_RED_MAX_BYTES = 3072
 
+/** Clock faces; the art lives in the desktop main process. */
+export const CLOCK_STYLES = ['big', 'flip', 'dial'] as const
+export type ClockStyle = (typeof CLOCK_STYLES)[number]
+export const CLOCK_STYLE_LABELS: Record<ClockStyle, { name: string; trait: string }> = {
+  big: { name: '大字', trait: '附一天进度' },
+  flip: { name: '翻页', trait: '黑底白字' },
+  dial: { name: '表盘', trait: '指针加数字' },
+}
+/** Minutes between clock updates. Each is a full 18 s refresh, and the panel needs 3 minutes between two. */
+export const CLOCK_INTERVALS = [5, 10, 15, 30, 60] as const
+export type ClockInterval = (typeof CLOCK_INTERVALS)[number]
+
 /**
  * Month calendar for the device (firmware 0.0.29+). `first` is Monday-based (0 = Monday) and
  * `today` is 0 when today is not in `month`. `labels` and `flags` both hold one entry per day:
@@ -149,6 +161,9 @@ export interface AmbientConfig {
   petEnabled: boolean
   petId: PetId
   calendarEnabled: boolean
+  clockEnabled: boolean
+  clockStyle: ClockStyle
+  clockMinutes: ClockInterval
   provider: 'twitterapi' | 'blipbird' | 'x'
   accounts: string[]
   keywords: string[]
@@ -179,6 +194,9 @@ export const DEFAULT_AMBIENT: AmbientConfig = {
   petEnabled: true,
   petId: PET_IDS[0],
   calendarEnabled: true,
+  clockEnabled: true,
+  clockStyle: CLOCK_STYLES[0],
+  clockMinutes: CLOCK_INTERVALS[0],
   provider: 'twitterapi',
   accounts: ['Polymarket', 'elonmusk', 'OpenAI', 'AnthropicAI', 'GoogleDeepMind'],
   keywords: [],
@@ -211,6 +229,7 @@ export interface AmbientCard {
     | 'news'
     | 'pet'
     | 'calendar'
+    | 'clock'
     | 'life'
     | 'search'
     | 'plugin'
@@ -233,6 +252,8 @@ export interface AmbientCard {
   life?: DeviceLife
   /** Pet cards only: which pet this is and the mood it was drawn for. */
   pet?: { id: PetId; mood: PetMood }
+  /** Clock cards only: which face this is. */
+  clock?: { style: ClockStyle }
   /** Calendar cards only: the month grid the device draws (no bitmap). */
   calendar?: DeviceCalendar
 }
@@ -318,6 +339,10 @@ export function normalizeAmbient(value: unknown): AmbientConfig {
     petEnabled: bool('petEnabled'),
     petId: PET_IDS.find((id) => id === v.petId) ?? DEFAULT_AMBIENT.petId,
     calendarEnabled: bool('calendarEnabled'),
+    clockEnabled: bool('clockEnabled'),
+    clockStyle: CLOCK_STYLES.find((style) => style === v.clockStyle) ?? DEFAULT_AMBIENT.clockStyle,
+    clockMinutes:
+      CLOCK_INTERVALS.find((minutes) => minutes === v.clockMinutes) ?? DEFAULT_AMBIENT.clockMinutes,
     provider: v.provider === 'x' || v.provider === 'blipbird' ? v.provider : 'twitterapi',
     accounts: words('accounts')
       .map((s) => s.replace(/^@/, ''))
@@ -399,6 +424,7 @@ export type AmbientCategory =
   | 'prompt'
   | 'pet'
   | 'calendar'
+  | 'clock'
   | 'news'
   | 'social'
   | 'local'
@@ -418,6 +444,7 @@ export function ambientCardCategory(
     case 'prompt':
     case 'pet':
     case 'calendar':
+    case 'clock':
     case 'news':
       return card.kind
     case 'x':
@@ -458,6 +485,8 @@ export function ambientPluginEnabled(
       return config.petEnabled
     case 'calendar':
       return config.calendarEnabled
+    case 'clock':
+      return config.clockEnabled
     case 'news':
       return config.newsEnabled
     case 'social':

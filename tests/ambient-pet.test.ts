@@ -308,6 +308,7 @@ function petService(initial: StatusSnapshot, overrides = {}) {
       xEnabled: false,
       memeEnabled: false,
       calendarEnabled: false, // ambient-calendar.test.ts covers the calendar card.
+      clockEnabled: false,
     },
     now: () => now,
     status: () => current,

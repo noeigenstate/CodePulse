@@ -1,10 +1,15 @@
 import { PluginNumberField, LocalPluginSwitch, RefreshPluginContent } from './LocalPluginFields.js'
-import { petProfile, type AmbientConfig } from '@codepulse/shared'
+import {
+  CLOCK_INTERVALS,
+  CLOCK_STYLE_LABELS,
+  petProfile,
+  type AmbientConfig,
+} from '@codepulse/shared'
 import { parseStocks, parseTools } from '../lib/yuanbaoRows.js'
 import { isYuanbao } from '../lib/localPlugins.js'
 import { YuanbaoSettings } from './YuanbaoSettings.js'
 import { NumberRule } from './NumberRule.js'
-import { PetThumb } from './PetThumb.js'
+import { ClockThumb, PetThumb } from './PetThumb.js'
 import { SAVE_DELAY_MS, type LocalPluginModel } from './useLocalPlugins.js'
 import './ambient-panel.css'
 
@@ -79,6 +84,49 @@ export function LocalPluginSettings({ model }: { model: LocalPluginModel }): JSX
                   )
                 })}
               </div>
+            )}
+            {category === 'clock' && (
+              <>
+                <div className="ambient-pet-picker" role="radiogroup" aria-label="时钟样式">
+                  {cardsFor('clock').map((c) => {
+                    const style = c.clock!.style
+                    const chosen = style === draft.clockStyle
+                    return (
+                      <button
+                        type="button"
+                        role="radio"
+                        aria-checked={chosen}
+                        key={style}
+                        className="ambient-pet-option is-wide"
+                        onClick={() => edit('clockStyle', style)}
+                      >
+                        <ClockThumb card={c} />
+                        <strong>{CLOCK_STYLE_LABELS[style].name}</strong>
+                        <span>{CLOCK_STYLE_LABELS[style].trait}</span>
+                        {chosen && <em>已选</em>}
+                      </button>
+                    )
+                  })}
+                </div>
+                <label
+                  className="page-field"
+                  title="每次更新都是一次约 18 秒的全屏刷新，屏幕要求两次刷新至少间隔 3 分钟"
+                >
+                  更新间隔
+                  <select
+                    value={draft.clockMinutes}
+                    onChange={(e) =>
+                      edit('clockMinutes', Number(e.target.value) as AmbientConfig['clockMinutes'])
+                    }
+                  >
+                    {CLOCK_INTERVALS.map((minutes) => (
+                      <option key={minutes} value={minutes}>
+                        {minutes} 分钟
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
             )}
             {category === 'news' && (
               <div className="ambient-actions">

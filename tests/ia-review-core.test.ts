@@ -46,6 +46,7 @@ function desk() {
       promptsEnabled: false,
       petEnabled: false,
       calendarEnabled: false,
+      clockEnabled: false,
       accounts: ['Polymarket'],
       gapMinutes: 30,
     }),

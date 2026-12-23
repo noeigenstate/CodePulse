@@ -1,6 +1,11 @@
 /* PAIR125 integration of the accepted 0.0.8 waveform. Full-width BW windows only. */
 #include "epd_quiet.h"
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+#include "../experiments/epd-clock-probe/shake_lut.h"
+static shake_profile_t s_shake_profile;
+#else
 #include "quiet_lut.h"
+#endif
 
 static uint32_t quiet_elapsed_ms(int64_t start) {
   return (uint32_t)((esp_timer_get_time() - start) / 1000);
@@ -106,7 +111,11 @@ esp_err_t epd_quiet_refresh(const epd_canvas_t *canvas,
     if (err == ESP_OK) err = epd_command_data(0x50, &cdi, 1);
     if (err == ESP_OK) err = epd_command_data(0x61, resolution, sizeof(resolution));
     for (unsigned table = 0; err == ESP_OK && table < 5; ++table) {
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+      const size_t size = shake_make_lut(table, s_shake_profile, lut);
+#else
       const size_t size = quiet_make_lut(table, lut);
+#endif
       err = epd_command_data((uint8_t)(0x20 + table), lut, size);
     }
     if (err == ESP_OK) err = epd_command(0x04);

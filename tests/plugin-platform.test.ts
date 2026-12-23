@@ -395,6 +395,7 @@ test('AmbientService includes plugin cards, keeps global rules and exits manual 
     conceptsEnabled: false,
     petEnabled: false,
     calendarEnabled: false,
+    clockEnabled: false,
   })
   let changes = 0
   const service = new AmbientService({

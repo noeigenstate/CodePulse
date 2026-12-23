@@ -56,12 +56,12 @@ export function setInkPinKind(
   return plugins[0] ? setInkPin(plan, plugins[0]) : plan
 }
 
-/** Pets and the calendar are one card; other pinned plugins step through their cards. */
+/** Pets, the calendar and the clock are one card; other pinned plugins step through their cards. */
 export function inkPinRotates(plan: Pick<InkDisplayPlan, 'fixed'>): boolean {
   const plugin = inkPinPlugin(plan.fixed)
   return (
     Boolean(plugin) &&
-    !(plugin!.source === 'local' && (plugin!.id === 'pet' || plugin!.id === 'calendar'))
+    !(plugin!.source === 'local' && ['pet', 'calendar', 'clock'].includes(plugin!.id))
   )
 }
 

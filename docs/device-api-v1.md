@@ -264,6 +264,9 @@ timeout | usage_limited | cancelled
 带入当前读数。PAIR125、一次变更区域局刷、故障锁止和启动一次清洁全刷不变。
 配置预览仍是目标画面，不是设备实时显示回执；旧固件仍遵守旧刷新节奏。
 
+`200` 和 `304` 响应都带 `x-codepulse-local-time`，即电脑的本地时间（`2026-12-21T23:12:05.123`，不含时区），
+供没有时钟的屏幕校时；旧固件忽略。
+
 `200` 响应会带弱 ETag，例如：
 
 ```http
@@ -405,6 +408,12 @@ plain hash of the card id unless they carry the calendar or life extensions belo
   the original layout (picture at (8, 60)). An invalid `layout` never fails the status, like `red`.
 - Older firmware ignores the field and shows the original layout, so no version negotiation is
   needed.
+
+The desktop clock (`clock:<style>:<minutes>:<local time>`) is also a `"pet"` layout card, so it needs
+no firmware change: the time is the picture, `text` is the date and `source` the lunar date with the
+update interval. The card changes once per interval (5, 10, 15, 30 or 60 minutes, never less because
+each change is a full refresh and the panel needs 180 s between two), 19 s before the time it shows,
+so that the refresh ends about on the mark. It follows the plugin switch `clockEnabled`.
 
 ### Calendar layout (firmware 0.0.29+)
 

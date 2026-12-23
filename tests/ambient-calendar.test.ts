@@ -54,6 +54,7 @@ const config = (overrides = {}) =>
     memeEnabled: false,
     conceptsEnabled: false,
     petEnabled: false,
+    clockEnabled: false,
     quietStart: 0,
     quietEnd: 0,
     ...overrides,

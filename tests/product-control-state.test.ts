@@ -171,6 +171,7 @@ test('only a pinned plugin that steps through cards uses the interval', () => {
   assert.equal(inkPinRotates({ fixed: 'plugin:platform:official.poem' }), true)
   assert.equal(inkPinRotates({ fixed: 'plugin:pet' }), false)
   assert.equal(inkPinRotates({ fixed: 'plugin:calendar' }), false)
+  assert.equal(inkPinRotates({ fixed: 'plugin:clock' }), false)
   assert.equal(inkPinRotates({ fixed: 'work' }), false)
   const faster = setInkPinInterval(pinned, '5')
   assert.equal(faster.mode, 'single')

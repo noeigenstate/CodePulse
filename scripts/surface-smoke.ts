@@ -903,6 +903,7 @@ app.whenReady().then(async () => {
         xEnabled: true,
         memeEnabled: false,
         calendarEnabled: false,
+        clockEnabled: false,
         quietStart: 0,
         quietEnd: 0,
         idleOnly: false,
@@ -3167,6 +3168,7 @@ app.whenReady().then(async () => {
         '思考实验',
         '像素宠物',
         '日历',
+        '时钟',
         '科技热议',
         'X 与 meme',
         '我的图片与便签',
@@ -3629,6 +3631,39 @@ app.whenReady().then(async () => {
     ambient.dismiss()
     await wait()
     assert.equal(ambient.current(), undefined)
+    // Clock: one item, a face picker and an update interval; choices are saved and previewed.
+    await category('clock')
+    await openSettings()
+    await previewReady()
+    const clockPage = () =>
+      main!.webContents.executeJavaScript(`(() => ({
+        items:Array.from(document.querySelectorAll('.ambient-item-label')).map(e=>e.textContent.slice(0,2)),
+        checked:Array.from(document.querySelectorAll('.ambient-pet-option')).map(b=>b.getAttribute('aria-checked')),
+        thumbs:document.querySelectorAll('.ambient-pet-option canvas').length,
+        minutes:Array.from(document.querySelectorAll('.ambient-settings select option')).map(o=>o.value),
+        minute:document.querySelector('.ambient-settings select')?.value
+      }))()`)
+    assert.deepEqual(await clockPage(), {
+      items: ['大字'],
+      checked: ['true', 'false', 'false'],
+      thumbs: 3,
+      minutes: ['5', '10', '15', '30', '60'],
+      minute: '5',
+    })
+    await capture('multimedia-clock')
+    await click(main, '.ambient-pet-option:nth-child(2)')
+    await main.webContents.executeJavaScript(
+      `(()=>{const f=document.querySelector('.ambient-settings select');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(f,'15');f.dispatchEvent(new Event('change',{bubbles:true}))})()`,
+    )
+    await until(() => ambient.getConfig().clockMinutes === 15, 'clock interval is saved')
+    assert.equal(ambient.getConfig().clockStyle, 'flip')
+    assert.deepEqual((await clockPage()).items, ['翻页'])
+    await previewReady()
+    await showTemp()
+    assert.equal(ambient.current()?.clock?.style, 'flip')
+    assert.equal(withAmbient(device().status, ambient.current()).ambient?.layout, 'pet')
+    ambient.dismiss()
+    await wait()
     // Calendar: a category with only its own switch, opening on today's card with its info line.
     await category('calendar')
     await previewReady()

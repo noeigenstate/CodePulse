@@ -55,6 +55,7 @@ test('the plugin list holds only plugins that are on, local first, then platform
   const names = options.map((option) => option.name)
   assert.ok(names.includes('概念卡'))
   assert.ok(names.includes('像素宠物'))
+  assert.equal(options.find((option) => option.name === '时钟')?.target, 'plugin:clock')
   assert.ok(!names.includes('思考实验'), 'switched-off local plugins are not listed')
   assert.ok(!names.includes('日历'))
   assert.ok(!names.includes('我的图片与便签'), 'no images or notes yet')

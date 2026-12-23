@@ -1,4 +1,5 @@
 import {
+  CLOCK_STYLE_LABELS,
   ambientPluginEnabled,
   petProfile,
   type AmbientCard,
@@ -21,6 +22,7 @@ export const CATEGORIES: { id: Category; label: string }[] = [
   { id: 'prompt', label: '思考实验' },
   { id: 'pet', label: '像素宠物' },
   { id: 'calendar', label: '日历' },
+  { id: 'clock', label: '时钟' },
   { id: 'news', label: '科技热议' },
   { id: 'social', label: 'X 与 meme' },
   { id: 'local', label: '我的图片与便签' },
@@ -32,13 +34,19 @@ export const CATEGORIES: { id: Category; label: string }[] = [
 export const RULE_FLAG: Partial<
   Record<
     Category,
-    'conceptsEnabled' | 'promptsEnabled' | 'petEnabled' | 'calendarEnabled' | 'newsEnabled'
+    | 'conceptsEnabled'
+    | 'promptsEnabled'
+    | 'petEnabled'
+    | 'calendarEnabled'
+    | 'clockEnabled'
+    | 'newsEnabled'
   >
 > = {
   concept: 'conceptsEnabled',
   prompt: 'promptsEnabled',
   pet: 'petEnabled',
   calendar: 'calendarEnabled',
+  clock: 'clockEnabled',
   news: 'newsEnabled',
 }
 
@@ -66,7 +74,7 @@ export function localPluginRows(snapshot: AmbientSnapshot | undefined, config: A
       name: label,
       enabled: id === 'local' ? null : !needsYuanbaoKey && enabled,
       disabled: !snapshot || needsYuanbaoKey,
-      count: id === 'pet' ? Math.min(1, count) : count,
+      count: id === 'pet' || id === 'clock' ? Math.min(1, count) : count,
       state:
         id === 'local'
           ? '仅手动'
@@ -109,6 +117,7 @@ export const SAMPLES: Record<YuanbaoCategory, { topic: YuanbaoTopic; label: stri
 /** Let the renderer clamp rows visually without discarding content before it can wrap. */
 export function localPluginItemLabel(card: AmbientCard): string {
   if (card.pet) return petProfile(card.pet.id).name
+  if (card.clock) return `${CLOCK_STYLE_LABELS[card.clock.style].name} · ${card.text}`
   if (card.kind === 'calendar') return card.text
   const text = card.text.replace(/\s+/g, ' ')
   return ['x', 'meme', 'news'].includes(card.kind) ? `${card.source} · ${text}` : text

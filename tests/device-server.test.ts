@@ -146,6 +146,10 @@ test('LAN device server is read-only, authenticated, and supports conditional GE
   })
   assert.equal(response.status, 200)
   assert.equal(response.headers.get('x-codepulse-protocol-version'), '1')
+  const localTime = response.headers.get('x-codepulse-local-time') ?? ''
+  assert.match(localTime, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}$/)
+  // Without a zone suffix, Date reads it back in this computer's time zone.
+  assert.ok(Math.abs(new Date(localTime).getTime() - Date.now()) < 5000)
   const etag = response.headers.get('etag')
   assert.match(etag ?? '', /^W\/\"v1-[0-9a-f]{8}\"$/)
   const body = (await response.json()) as DeviceStatusV1

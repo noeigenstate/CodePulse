@@ -240,9 +240,12 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
   const selectedCard =
     category === 'pet'
       ? (visibleCards.find((c) => c.pet?.id === draft.petId) ?? visibleCards[0])
-      : (visibleCards.find((c) => c.id === selectedId) ?? visibleCards[0])
-  // Pets are one item (the chosen pet); the picker for the others sits in 设置.
-  const items = category === 'pet' ? (selectedCard ? [selectedCard] : []) : visibleCards
+      : category === 'clock'
+        ? (visibleCards.find((c) => c.clock?.style === draft.clockStyle) ?? visibleCards[0])
+        : (visibleCards.find((c) => c.id === selectedId) ?? visibleCards[0])
+  // Pets and the clock are one item (the chosen one); the picker for the others sits in 设置.
+  const items =
+    category === 'pet' || category === 'clock' ? (selectedCard ? [selectedCard] : []) : visibleCards
   // Opening a category (or choosing a pet) previews its selected item without another click.
   useEffect(() => {
     if (active && snapshot && selectedCard && previewedId.current !== selectedCard.id)
@@ -339,7 +342,9 @@ export function useLocalPlugins({ active = true }: { active?: boolean }) {
   const selectedCanOpen = Boolean(selectedCard?.url)
   const selectedRemovable =
     selectedCard && (selectedCard.kind === 'image' || selectedCard.kind === 'note')
-  const hasSettings = ['pet', 'news', 'social', 'life', 'tools', 'headlines'].includes(category)
+  const hasSettings = ['pet', 'clock', 'news', 'social', 'life', 'tools', 'headlines'].includes(
+    category,
+  )
   const holidayStatus = yb?.holiday
     ? `${yb.holiday.year} 放假安排：${HOLIDAY_STATE[yb.holiday.state]}`
     : ''

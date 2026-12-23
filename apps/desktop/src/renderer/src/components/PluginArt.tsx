@@ -89,6 +89,25 @@ export const PLUGIN_ART: Record<string, PluginArt> = {
       </>
     ),
   },
+  'local:clock': {
+    hue: '#2f6fed',
+    art: (
+      <>
+        <circle cx="24" cy="24" r="16" fill="#fff" stroke="#2f6fed" strokeWidth="3" />
+        <g stroke="#a9c3f8" strokeWidth="2" strokeLinecap="round">
+          <path d="M24 12v2M36 24h-2M24 36v-2M12 24h2" />
+        </g>
+        <path
+          d="M24 24v-8M24 24l6 4"
+          fill="none"
+          stroke="#1f3f8a"
+          strokeWidth="2.6"
+          strokeLinecap="round"
+        />
+        <circle cx="24" cy="24" r="2.2" fill="#e5484d" />
+      </>
+    ),
+  },
   'local:news': {
     hue: '#ff7a1a',
     art: (

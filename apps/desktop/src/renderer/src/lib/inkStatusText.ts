@@ -57,6 +57,7 @@ const LOCAL_PLUGIN_EN: Record<InkPinLocalPlugin, string> = {
   prompt: 'Thought experiments',
   pet: 'Pixel pet',
   calendar: 'Calendar',
+  clock: 'Clock',
   news: 'Tech discussions',
   social: 'X & memes',
   local: 'My images & notes',

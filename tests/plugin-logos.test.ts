@@ -218,6 +218,7 @@ test('only the specified local IDs and platform IDs can open the logo picker', a
     'prompt',
     'pet',
     'calendar',
+    'clock',
     'news',
     'social',
     'local',

@@ -20,7 +20,7 @@ import {
 import type { PluginMutationResult } from './plugin-platform.js'
 
 const LOCAL_IDS = new Set(
-  'concept prompt pet calendar news social local life tools holiday headlines todo'
+  'concept prompt pet calendar clock news social local life tools holiday headlines todo'
     .split(' ')
     .map((category) => `local:${category}`),
 )

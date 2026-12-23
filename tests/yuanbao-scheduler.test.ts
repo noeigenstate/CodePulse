@@ -435,6 +435,7 @@ test('old X refresh and non-source settings cannot overwrite the independent Yua
     conceptsEnabled: false,
     petEnabled: false,
     calendarEnabled: false,
+    clockEnabled: false,
     quietStart: 0,
     quietEnd: 0,
     yuanbao: { enabled: true, weatherEnabled: true },

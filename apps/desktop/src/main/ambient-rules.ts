@@ -65,6 +65,7 @@ export function qualifies(card: AmbientCard, config: AmbientConfig, now: number)
   if (card.kind === 'news') return config.newsEnabled && card.score >= 100
   if (card.kind === 'pet') return config.petEnabled && card.pet?.id === config.petId
   if (card.kind === 'calendar') return config.calendarEnabled
+  if (card.kind === 'clock') return config.clockEnabled && card.clock?.style === config.clockStyle
   if (card.kind === 'image' || card.kind === 'note') return false // Personal content is manual only.
   if (card.kind === 'meme') return config.memeEnabled && card.score >= config.memeMinUps
   return (
@@ -77,6 +78,8 @@ export function qualifies(card: AmbientCard, config: AmbientConfig, now: number)
   )
 }
 export function contentKey(card: AmbientCard): string {
+  // The time always differs, but a clock is the same content all day: offer it once a day.
+  if (card.kind === 'clock') return `clock:${new Date(card.publishedAt).toDateString()}`
   return createHash('sha256')
     .update(
       card.kind +
@@ -170,7 +173,7 @@ export function deviceCard(
       : {}),
     // Red ink only ever accompanies a bitmap; the card builder guarantees the geometry.
     ...(card.imageHex && card.red ? { red: card.red } : {}),
-    // The pet layout only means something for a bitmap; the calendar layout needs its grid.
+    // The pet layout (also used by the clock) only means something for a bitmap; the calendar layout needs its grid.
     ...(card.imageHex && card.layout === 'pet' ? { layout: 'pet' as const } : {}),
     ...(!card.imageHex && card.calendar
       ? { layout: 'calendar' as const, calendar: card.calendar }

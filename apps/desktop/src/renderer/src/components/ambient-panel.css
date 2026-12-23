@@ -264,6 +264,10 @@
     border-color var(--motion),
     background var(--motion);
 }
+/* A wide thumbnail reaches the corner, so the chosen badge gets a row of its own. */
+.ambient-pet-option.is-wide {
+  padding-top: 28px;
+}
 .ambient-pet-option:hover {
   background: var(--surface-selected);
 }

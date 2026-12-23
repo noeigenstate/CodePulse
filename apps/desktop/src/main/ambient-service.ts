@@ -16,6 +16,7 @@ import { inkFeatureAt } from './ambient-plan.js'
 import { inkCardTitle } from './ink-status.js'
 import { builtinCards, restorePersonalCards, personalCard } from './ambient-library.js'
 import { petCards } from './ambient-pet.js'
+import { clockCards } from './ambient-clock.js'
 import { collectMemes, collectX, collectNews, type JsonRequest } from './ambient-sources.js'
 import { YuanbaoSource, type YuanbaoCache } from './ambient-yuanbao-service.js'
 import type { PluginSource } from './plugin-platform.js'
@@ -69,6 +70,8 @@ const SOURCE_FIELDS = [
   'petEnabled',
   'petId',
   'calendarEnabled',
+  'clockEnabled',
+  'clockStyle',
   'provider',
   'accounts',
   'keywords',
@@ -86,6 +89,7 @@ export class AmbientService {
   private active: AmbientCard | undefined
   private activeUntil = 0
   private pinnedId: string | undefined
+  private clockId: string | undefined
   private manual = false
   private personal: AmbientCard[] = []
   private holidays: HolidayStore
@@ -301,7 +305,8 @@ export class AmbientService {
   }
   /**
    * The card the playlist pins in single mode: one plugin's cards. A pet is the pet chosen on the
-   * plugin page, resolved to its current mood; the calendar is today's. Other plugins step through
+   * plugin page, resolved to its current mood; the calendar is today's and the clock is the chosen
+   * face at the current time. Other plugins step through
    * their cards once per playlist interval. A switched-off plugin pins nothing (the device then
    * keeps the work screen and the status says why). It is an explicit user choice, so it is sent
    * as `manual` and is never paused.
@@ -323,6 +328,8 @@ export class AmbientService {
       const pets = cards.filter((card) => card.kind === 'pet')
       return pets.find((card) => card.pet?.id === this.config.petId) ?? pets[0]
     }
+    if (pin.id === 'clock')
+      return cards.find((card) => card.clock?.style === this.config.clockStyle)
     return this.rotate(
       cards.filter((card) => ambientCardCategory(card) === pin.id),
       plan.intervalMinutes,
@@ -351,6 +358,9 @@ export class AmbientService {
       this.active = this.deps.plugins?.cards().find((card) => card.id === this.active?.id)
       if (!this.active) this.manual = false
     }
+    // A clock on screen moves on with the time instead of freezing at the moment it was shown.
+    if (this.active?.kind === 'clock')
+      this.active = this.resolveCard(this.active.id, this.clockCards()) ?? this.active
     const live = this.active && this.activeUntil > this.now() && this.active.expiresAt > this.now()
     // A temporary display is an explicit request: it always shows, whatever the agents are doing.
     if (live && this.manual) return { ...this.yuanbao.present(this.active!), manual: true }
@@ -374,6 +384,7 @@ export class AmbientService {
       ...(this.deps.plugins?.cards() ?? []),
       ...this.calendarCards(),
       ...petCards(this.deps.status(), this.now()),
+      ...this.clockCards(),
       ...builtinCards(this.now()),
     ].filter(
       (c, index, all) => c.expiresAt > this.now() && all.findIndex((o) => o.id === c.id) === index,
@@ -384,6 +395,13 @@ export class AmbientService {
       return [this.holidays.card(this.now())]
     } catch {
       return [] // A clock outside 1900-2100 must not take the whole page down.
+    }
+  }
+  private clockCards(): AmbientCard[] {
+    try {
+      return clockCards(this.config, this.now(), this.holidays.table(), this.holidays.version)
+    } catch {
+      return [] // The caption uses the same 1900-2100 calendar.
     }
   }
   private calendarNext() {
@@ -423,12 +441,14 @@ export class AmbientService {
   /**
    * Find a card by id. Pet ids carry the mood, which can change while a page is open (quota,
    * work, or the clock), so a pet id that no longer exists resolves to that pet's current card;
-   * a calendar id from yesterday resolves to today's calendar.
+   * a calendar id from yesterday resolves to today's calendar, and a clock id to that face now.
    */
   resolveCard(id: unknown, cards = this.allCards()): AmbientCard | undefined {
     const exact = cards.find((c) => c.id === id)
     if (exact || typeof id !== 'string') return exact
     if (id.startsWith('calendar:')) return cards.find((c) => c.kind === 'calendar')
+    const face = /^clock:([a-z]+):/.exec(id)?.[1]
+    if (face) return cards.find((c) => c.clock?.style === face)
     const pet = /^pet:([a-z]+):/.exec(id)?.[1]
     return pet ? cards.find((c) => c.pet?.id === pet) : undefined
   }
@@ -491,10 +511,16 @@ export class AmbientService {
     if (this.stopped) return
     this.resetDay()
     this.syncHolidays()
-    // A pinned pet changes mood and a pinned plugin steps on; tell the device when it does.
+    // A pinned pet changes mood, a pinned plugin steps on and the clock moves; tell the device and
+    // the plugin page when they do.
     const pinnedId = this.pinnedCard()?.id
-    if (pinnedId !== this.pinnedId) {
+    const clockId =
+      this.config.clockEnabled || this.active?.kind === 'clock'
+        ? this.clockCards()[0]?.id
+        : undefined
+    if (pinnedId !== this.pinnedId || clockId !== this.clockId) {
       this.pinnedId = pinnedId
+      this.clockId = clockId
       this.changed()
     }
     if (

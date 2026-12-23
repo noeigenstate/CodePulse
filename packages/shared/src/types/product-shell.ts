@@ -32,6 +32,7 @@ export const INK_PIN_LOCAL_PLUGINS = [
   'prompt',
   'pet',
   'calendar',
+  'clock',
   'news',
   'social',
   'local',

@@ -409,6 +409,12 @@ plain hash of the card id unless they carry the calendar or life extensions belo
 - Older firmware ignores the field and shows the original layout, so no version negotiation is
   needed.
 
+The desktop clock (`clock:<style>:<minutes>:<local time>`) is also a `"pet"` layout card, so it needs
+no firmware change: the time is the picture, `text` is the date and `source` the lunar date with the
+update interval. The card changes once per interval (5, 10, 15, 30 or 60 minutes, never less because
+each change is a full refresh and the panel needs 180 s between two), 19 s before the time it shows,
+so that the refresh ends about on the mark. It follows the plugin switch `clockEnabled`.
+
 ### Calendar layout (firmware 0.0.29+)
 
 `ambient.layout` also accepts `"calendar"`, which draws a month grid from the optional

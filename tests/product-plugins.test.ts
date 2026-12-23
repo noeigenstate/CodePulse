@@ -76,6 +76,7 @@ test('local plugin categories exclude the old combined platform category and cou
       'prompt',
       'pet',
       'calendar',
+      'clock',
       'news',
       'social',
       'local',

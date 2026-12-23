@@ -2,12 +2,16 @@ import { useEffect, useRef, useState } from 'react'
 import type { AmbientCard } from '@codepulse/shared'
 import { planesToRgba } from '../device-preview/renderer.mjs'
 
-const PET_CROP = { x: 4, y: 8, w: 232, h: 196 }
-/**
- * The picture-area crop of a 400 x 300 frame with each ink pixel (not white) also painted on its
- * paper neighbours. Red goes first so black wins where the two meet, as on the screen.
- */
-function thickenInk(frame: ImageData, crop: typeof PET_CROP): ImageData {
+interface Crop {
+  x: number
+  y: number
+  w: number
+  h: number
+}
+const PET_CROP: Crop = { x: 4, y: 8, w: 232, h: 196 }
+const CLOCK_CROP: Crop = { x: 0, y: 0, w: 384, h: 208 }
+/** The picture-area crop of a 400 x 300 frame. */
+function cut(frame: ImageData, crop: Crop): ImageData {
   const left = 8 + crop.x,
     top = 60 + crop.y
   const source = new Uint8ClampedArray(crop.w * crop.h * 4)
@@ -16,6 +20,14 @@ function thickenInk(frame: ImageData, crop: typeof PET_CROP): ImageData {
       frame.data.subarray(((top + y) * 400 + left) * 4, ((top + y) * 400 + left + crop.w) * 4),
       y * crop.w * 4,
     )
+  return new ImageData(source, crop.w, crop.h)
+}
+/**
+ * The picture-area crop of a 400 x 300 frame with each ink pixel (not white) also painted on its
+ * paper neighbours. Red goes first so black wins where the two meet, as on the screen.
+ */
+function thickenInk(frame: ImageData, crop: Crop): ImageData {
+  const source = cut(frame, crop).data
   const out = new Uint8ClampedArray(source)
   const isInk = (i: number) => source[i] !== 255 || source[i + 1] !== 255 || source[i + 2] !== 255
   const isBlack = (i: number) => source[i] === 0 && source[i + 1] === 0 && source[i + 2] === 0
@@ -39,15 +51,26 @@ function thickenInk(frame: ImageData, crop: typeof PET_CROP): ImageData {
 }
 /** Thumbnail width in CSS px; the canvas itself is sized in device pixels so edges stay smooth. */
 const PET_THUMB_W = 64
-const PET_THUMB_H = (PET_THUMB_W * PET_CROP.h) / PET_CROP.w
+const CLOCK_THUMB_W = 96
 /**
- * Small look at a pet card's bitmap. It lays the card into the same two planes the device uses
+ * Small look at a pet or clock card's bitmap. It lays the card into the same two planes the device uses
  * and paints them with the shared preview colours, so black wins over red exactly as on the screen.
  * The crop is cut at native size, every ink pixel is grown by one pixel (black over red, never over
  * paper that another colour owns), and only then is it scaled with smoothing to the target size:
  * the 2 to 3 px outlines would otherwise average with the paper and break into dashes.
  */
-export function PetThumb({ card }: { card: AmbientCard }): JSX.Element {
+function CardThumb({
+  card,
+  crop: area,
+  width,
+  thicken = false,
+}: {
+  card: AmbientCard
+  crop: Crop
+  width: number
+  thicken?: boolean
+}): JSX.Element {
+  const height = (width * area.h) / area.w
   const canvas = useRef<HTMLCanvasElement>(null)
   const [ratio, setRatio] = useState(() => window.devicePixelRatio || 1)
   useEffect(() => {
@@ -79,18 +102,28 @@ export function PetThumb({ card }: { card: AmbientCard }): JSX.Element {
     const image = new ImageData(new Uint8ClampedArray(planesToRgba(black, red)), 400, 300)
     // Native-size crop on an offscreen canvas, so smoothing never blends in the rest of the screen.
     const crop = document.createElement('canvas')
-    crop.width = PET_CROP.w
-    crop.height = PET_CROP.h
-    crop.getContext('2d')?.putImageData(thickenInk(image, PET_CROP), 0, 0)
-    target.width = Math.round(PET_THUMB_W * ratio)
-    target.height = Math.round(PET_THUMB_H * ratio)
+    crop.width = area.w
+    crop.height = area.h
+    crop.getContext('2d')?.putImageData(thicken ? thickenInk(image, area) : cut(image, area), 0, 0)
+    target.width = Math.round(width * ratio)
+    target.height = Math.round(height * ratio)
     context.imageSmoothingEnabled = true
     context.imageSmoothingQuality = 'high'
     context.fillStyle = '#fff'
     context.fillRect(0, 0, target.width, target.height)
     context.drawImage(crop, 0, 0, target.width, target.height)
-  }, [card.imageHex, card.red, ratio])
+  }, [card.imageHex, card.red, ratio, area, width, height, thicken])
   return (
-    <canvas ref={canvas} style={{ width: PET_THUMB_W, height: PET_THUMB_H }} aria-hidden="true" />
+    <canvas
+      ref={canvas}
+      style={{ width, height, aspectRatio: `${area.w} / ${area.h}` }}
+      aria-hidden="true"
+    />
   )
+}
+export function PetThumb({ card }: { card: AmbientCard }): JSX.Element {
+  return <CardThumb card={card} crop={PET_CROP} width={PET_THUMB_W} thicken />
+}
+export function ClockThumb({ card }: { card: AmbientCard }): JSX.Element {
+  return <CardThumb card={card} crop={CLOCK_CROP} width={CLOCK_THUMB_W} />
 }

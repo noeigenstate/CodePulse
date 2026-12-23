@@ -104,6 +104,11 @@ export function readDeviceServerConfig(
   }
 }
 
+/** `YYYY-MM-DDTHH:MM:SS.mmm` in this computer's time zone. */
+function localTime(now: Date): string {
+  return new Date(now.getTime() - now.getTimezoneOffset() * 60_000).toISOString().slice(0, 23)
+}
+
 /**
  * 启动只包含健康检查和状态读取的局域网服务。
  *
@@ -208,6 +213,8 @@ export async function startDeviceServer(options: DeviceServerOptions): Promise<D
     reply.header('x-codepulse-protocol-version', String(DEVICE_PROTOCOL_VERSION))
     reply.header('cache-control', 'private, no-cache, max-age=0, must-revalidate')
     reply.header('etag', etag)
+    // Wall-clock time without a zone, for a display that has no clock of its own.
+    reply.header('x-codepulse-local-time', localTime(new Date()))
     try {
       options.onStatusRead?.()
     } catch {

@@ -49,6 +49,10 @@
 #ifdef CODEPULSE_EPD_TEXT_TIMING_PROBE
 #include "timing_probe.h"
 #endif
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+#include "clock_probe.h"
+#include "display_text.h"
+#endif
 #ifdef CODEPULSE_EPD_TEXT_PROBE
 #include "text_probe.h"
 #endif
@@ -656,6 +660,73 @@ static void update_usb_runtime_state(uint32_t applied_generation,
   codepulse_usb_provisioning_set_runtime_state(state);
 }
 
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+#define CLOCK_PROBE_SYNC_MS 30000
+/* Replaces the dashboard loop and never returns. The time comes from the
+ * desktop; between answers the clock runs on the uptime counter. */
+static void run_clock_probe(epd_canvas_t *canvas, const codepulse_device_config_t *config,
+                            bool config_ready, uint32_t config_generation,
+                            codepulse_client_t *client, codepulse_remote_status_t *remote) {
+  static clock_probe_t clock;
+  if (!config_ready || !display_text_init() || epd_ssd1683_init() != ESP_OK) {
+    ESP_LOGE(TAG, "clock probe needs a network configuration and a working panel bus");
+    shutdown_safely();
+  }
+  ESP_LOGI(TAG, "clock probe: partial refresh every minute, full refresh every hour; a short press selects the next mode");
+  int64_t time_seen_us = 0, local_offset_ms = 0;
+  int64_t next_sync_ms = esp_timer_get_time() / 1000 + CLOCK_PROBE_SYNC_MS;
+  if (client->local_time_at_us == 0) next_sync_ms = 0;
+  for (;;) {
+    uint32_t notifications = 0;
+    xTaskNotifyWait(0, UINT32_MAX, &notifications, pdMS_TO_TICKS(100));
+    if ((notifications & APP_NOTIFY_BUTTON_LONG) != 0) shutdown_safely();
+    if ((notifications & APP_NOTIFY_CONFIG_UPDATED) != 0)
+      ESP_LOGW(TAG, "clock probe: restart the device to apply the new network configuration");
+
+    if (client->local_time_at_us != time_seen_us) {
+      int64_t local_ms = 0;
+      time_seen_us = client->local_time_at_us;
+      if (clock_probe_parse(client->local_time, &local_ms))
+        local_offset_ms = local_ms - time_seen_us / 1000;
+      else
+        ESP_LOGW(TAG, "clock probe: the desktop sent an invalid time");
+    }
+    const int64_t now_ms = esp_timer_get_time() / 1000;
+    if (local_offset_ms != 0) {
+      clock_probe_action_t action;
+      unsigned y, height;
+      epd_quiet_metrics_t metrics;
+      const esp_err_t err = clock_probe_step(
+          &clock, canvas, now_ms + local_offset_ms,
+          clock.shown && (notifications & APP_NOTIFY_BUTTON_SHORT) != 0, &action, &y, &height, &metrics);
+      if (action != CLOCK_PROBE_IDLE) {
+        static const char *const modes[CLOCK_MODE_COUNT] = {"shake-short", "shake-long", "official"};
+        ESP_LOGI(TAG, "clock %s mode=%s %02d:%02d partials=%u x=%u y=%u width=%u height=%u total=%" PRIu32
+                 " refresh=%" PRIu32 " result=%s",
+                 action == CLOCK_PROBE_FULL ? "full" : "partial", modes[clock.mode], (int)(clock.minute / 60 % 24),
+                 (int)(clock.minute % 60), clock.partials, metrics.x, y, metrics.width, height,
+                 metrics.total_ms, metrics.refresh_ms, esp_err_to_name(err));
+        if (err != ESP_OK) shutdown_safely();
+        /* A press during a full refresh is already answered by it. */
+        if (action == CLOCK_PROBE_FULL) ulTaskNotifyValueClear(NULL, APP_NOTIFY_BUTTON_SHORT);
+        continue;
+      }
+    }
+
+    /* Ask away from the minute change: an unreachable desktop can block. */
+    const int second = local_offset_ms != 0 ? (int)((now_ms + local_offset_ms) / 1000 % 60) : 10;
+    if (now_ms >= next_sync_ms && second >= 5 && second <= 35) {
+      const bool reachable = sync_codepulse_status(config, client, remote, 0);
+      update_usb_runtime_state(config_generation, true, reachable);
+      next_sync_ms = esp_timer_get_time() / 1000 +
+                     (reachable && client->local_time_at_us != 0 ? CLOCK_PROBE_SYNC_MS : CODEPULSE_STATUS_RETRY_MS);
+      if (reachable && client->local_time_at_us == 0)
+        ESP_LOGW(TAG, "clock probe: this desktop does not send its time; update it");
+    }
+  }
+}
+#endif
+
 void app_main(void) {
   /* FW-SPEC V0.9: this must be the first board-level operation. */
   const esp_err_t hold_err = board_power_hold_early();
@@ -872,6 +943,11 @@ void app_main(void) {
   if (audio_err != ESP_OK) ESP_LOGW(TAG, "optional audio unavailable: %s", esp_err_to_name(audio_err));
   update_usb_runtime_state(applied_config_generation, network_config_ready,
                            server_reachable);
+
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+  run_clock_probe(&canvas, &device_config, network_config_ready, applied_config_generation,
+                  &codepulse_client, &remote_status);
+#endif
 
   codepulse_ui_model_t model = make_dashboard_model(
       &sample, sample_valid, &battery, battery_valid, &remote_status,

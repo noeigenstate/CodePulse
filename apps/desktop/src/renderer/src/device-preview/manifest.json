@@ -34,7 +34,7 @@
     "main/buzzer.h": "55403bf2070716bbf84171b45e0c564bb78dfc6d45b65e1badddf8417f066b53",
     "main/card_hero.generated.h": "7f3abdaa1890db2ce0713345ce788bef21ff926d636c6e009170945b61789d8d",
     "main/codepulse_audio.h": "91b4bc334b00cbd2d91257509ef69113ad1d6c210c6ae5509fa16f536c5acdad",
-    "main/codepulse_client.h": "1d8684cd59307d248a471c5a388162d86440edba9dbd0778a05daa8236dd05de",
+    "main/codepulse_client.h": "ae956943983bde1e8695e2a87f3f4a53db840515d7e7303afdc87f4f99802b5c",
     "main/codepulse_discovery.h": "d813fd2ec78270d10d535107790259da260959913027477523b60a221fe09846",
     "main/codepulse_life.h": "b3d1b9077bf425bbea877a1e2efd96dd80527adbf1e5e76811b69b3c0a2f760b",
     "main/codepulse_protocol.c": "ed965b7a35433faf296281d5d43c78c62830b59fa7387e1d84a66aded693caf8",

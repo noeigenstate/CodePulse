@@ -317,6 +317,10 @@ esp_err_t epd_ssd1683_deep_sleep(void) {
 
 #include "driver_quiet.inc"
 
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+#include "../experiments/epd-clock-probe/driver_band.inc"
+#endif
+
 #if defined(CODEPULSE_QUIET_RED_CRISP_TRIAL) && CODEPULSE_QUIET_RED_CRISP_TRIAL
 #include "driver_quiet_bwr.inc"
 #endif

@@ -8,6 +8,9 @@
 #include <strings.h>
 
 #include "esp_http_client.h"
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+#include "esp_timer.h"
+#endif
 
 #define CODEPULSE_STATUS_PATH "/api/v1/device/status"
 #define CODEPULSE_HTTP_BODY_MAX_BYTES 32768
@@ -20,6 +23,10 @@ typedef struct {
   size_t body_capacity;
   char etag[CODEPULSE_ETAG_MAX_BYTES + 1];
   bool body_overflow;
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+  char local_time[24];
+  int64_t local_time_at_us;
+#endif
 } http_response_t;
 
 void codepulse_client_init(codepulse_client_t *client) {
@@ -43,6 +50,19 @@ static esp_err_t http_event_handler(esp_http_client_event_t *event) {
     }
     return ESP_OK;
   }
+
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+  if (event->event_id == HTTP_EVENT_ON_HEADER && event->header_key != NULL &&
+      event->header_value != NULL &&
+      strcasecmp(event->header_key, "x-codepulse-local-time") == 0) {
+    const size_t length = strlen(event->header_value);
+    if (length < sizeof(response->local_time)) {
+      memcpy(response->local_time, event->header_value, length + 1);
+      response->local_time_at_us = esp_timer_get_time();
+    }
+    return ESP_OK;
+  }
+#endif
 
   if (event->event_id == HTTP_EVENT_ON_DATA && event->data_len > 0) {
     const size_t incoming = (size_t)event->data_len;
@@ -135,6 +155,13 @@ esp_err_t codepulse_client_watch(const codepulse_device_config_t *config,
     free(body);
     return ESP_ERR_INVALID_SIZE;
   }
+
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+  if ((status_code == 200 || status_code == 304) && response.local_time_at_us != 0) {
+    memcpy(client->local_time, response.local_time, sizeof(client->local_time));
+    client->local_time_at_us = response.local_time_at_us;
+  }
+#endif
 
   if (status_code == 304) {
     if (response.etag[0] != '\0') {

@@ -56,6 +56,23 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Power resume compilation failed.' }
     & (Join-Path $buildRoot 'test-power-resume.exe')
     if ($LASTEXITCODE -ne 0) { throw 'Power resume regression failed.' }
+    & cl.exe /nologo /std:c11 /utf-8 /W4 /WX /D_CRT_SECURE_NO_WARNINGS `
+        ('/I' + (Join-Path $firmwareRoot 'experiments/epd-quiet-probe/tests')) `
+        ('/I' + (Join-Path $firmwareRoot 'main')) ('/I' + (Join-Path $firmwareRoot 'tests/vendor/miniz')) `
+        (Join-Path $firmwareRoot 'experiments/epd-clock-probe/test_clock.c') `
+        (Join-Path $firmwareRoot 'experiments/epd-clock-probe/clock_probe.c') `
+        (Join-Path $firmwareRoot 'main/display_text.c') (Join-Path $firmwareRoot 'main/epd_canvas.c') `
+        (Join-Path $firmwareRoot 'tests/vendor/miniz/miniz_tinfl.c') /Fe:test-clock.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Clock probe compilation failed.' }
+    & (Join-Path $buildRoot 'test-clock.exe') (Join-Path $buildRoot 'clock.pbm')
+    if ($LASTEXITCODE -ne 0) { throw 'Clock probe regression failed.' }
+    & cl.exe /nologo /std:c11 /utf-8 /W4 /WX /D_CRT_SECURE_NO_WARNINGS `
+        ('/I' + (Join-Path $firmwareRoot 'experiments/epd-quiet-probe/tests')) `
+        ('/I' + (Join-Path $firmwareRoot 'main')) `
+        (Join-Path $firmwareRoot 'experiments/epd-clock-probe/test_band.c') /Fe:test-clock-band.exe
+    if ($LASTEXITCODE -ne 0) { throw 'Clock band driver compilation failed.' }
+    & (Join-Path $buildRoot 'test-clock-band.exe')
+    if ($LASTEXITCODE -ne 0) { throw 'Clock band driver regression failed.' }
     foreach ($ndebug in @(0, 1)) {
         $defines = @()
         if ($ndebug) { $defines = @('/DNDEBUG') }

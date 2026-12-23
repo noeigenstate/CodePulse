@@ -1,6 +1,7 @@
 #pragma once
 
 #include <stddef.h>
+#include <stdint.h>
 
 #include "codepulse_protocol.h"
 #include "device_config.h"
@@ -15,6 +16,10 @@ typedef enum {
 
 typedef struct {
   char etag[CODEPULSE_ETAG_MAX_BYTES + 1];
+#ifdef CODEPULSE_EPD_CLOCK_PROBE
+  char local_time[24];       /* desktop local time of the latest response */
+  int64_t local_time_at_us;  /* uptime when that header arrived; 0 = none */
+#endif
 } codepulse_client_t;
 
 void codepulse_client_init(codepulse_client_t *client);

@@ -677,7 +677,10 @@ button {
 }
 .list.review .list-head,
 .list.review .list-row {
-  grid-template-columns: minmax(160px, 1.2fr) minmax(140px, 1fr) 88px 152px;
+  grid-template-columns: minmax(180px, 1.3fr) minmax(120px, 0.9fr) 108px 220px;
+}
+.list.review .c-time {
+  white-space: nowrap;
 }
 @container (max-width: 720px) {
   .list:not(.dev) .list-head {
@@ -1579,6 +1582,9 @@ details.field:not([open]) summary::after {
 }
 .studio-err {
   color: var(--bad) !important;
+}
+.studio-feedback {
+  scroll-margin-bottom: 84px;
 }
 .studio-result {
   padding: 12px;
@@ -2581,13 +2587,15 @@ details.field:not([open]) summary::after {
   gap: 4px;
   border-bottom: 1px solid var(--line-soft);
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
 }
 .dev-steps button {
   display: flex;
+  flex: none;
   align-items: center;
   gap: 6px;
   height: 34px;
-  margin-bottom: -1px;
   padding: 0 10px;
   border: 0;
   border-bottom: 2px solid transparent;

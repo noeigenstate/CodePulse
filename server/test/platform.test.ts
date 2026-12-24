@@ -158,6 +158,8 @@ test('未审核版本不可见，审核通过公开；拒绝后版本仍不可�
   assert.equal(reviews.body.reviews[0].endpoint, null)
   assert.equal(reviews.body.reviews[0].pluginName, pack.name)
   assert.equal(reviews.body.reviews[0].summary, pack.summary)
+  assert.equal(reviews.body.reviews[0].refreshMinutes, pack.refreshMinutes)
+  assert.deepEqual(reviews.body.reviews[0].settings, pack.settings)
   assert.equal(reviews.body.reviews[0].cards.length, 1)
   assert.equal(reviews.body.reviews[0].cards[0].text, card.text)
   await approve(app, uploaded.versionId, admin)

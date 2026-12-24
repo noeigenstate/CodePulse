@@ -13,7 +13,12 @@ import {
   protocolCardFromDraft,
   type VisualCardKind,
 } from '../web/src/studio/card-templates.js'
-import { switchCardMode, type CardModeState } from '../web/src/studio/card-mode.js'
+import {
+  previewFooterCaption,
+  resolveActiveCardIndex,
+  switchCardMode,
+  type CardModeState,
+} from '../web/src/studio/card-mode.js'
 import { exchangeStoreCode } from '../web/src/session.js'
 import { FIT_RATIO, sheetSize } from '../web/src/studio/canvas-zoom.js'
 import { canvasText, templateElements } from '../web/src/studio/free-elements.js'
@@ -306,4 +311,51 @@ test('exchangeStoreCode 连接新设备失败时清空旧设备会话，进入�
   }))
   assert.equal(succeeded, true)
   assert.equal(token, 'new-device-token')
+})
+
+test('非位图卡片预览页脚不残留旧位图统计；JSON 切回可视化保持原选中卡片', () => {
+  const now = 1_795_935_600_000
+  const rgba = new Uint8ClampedArray(EINK_BMP_W * EINK_BMP_H * 4).fill(255)
+  for (let y = 10; y < 30; y++) {
+    for (let x = 10; x < 40; x++) {
+      const p = (y * EINK_BMP_W + x) * 4
+      rgba[p] = 220
+      rgba[p + 1] = 20
+      rgba[p + 2] = 20
+    }
+  }
+  const packed = packRgbaToBwr(rgba, EINK_BMP_W, EINK_BMP_H, { red: true, toneMap: false })
+  const canvasDraft = { ...createCardDraft('canvas', 0), ...packed }
+
+  // Switching the canvas card to a plain text card keeps the cached bitmap on the draft,
+  // but the previewed card has no bitmap so the caption must show the text-card hint.
+  const switchedToText = { ...canvasDraft, kind: 'text' as const }
+  const textPreview = previewCardFromDraft(switchedToText, now).preview
+  assert.equal(textPreview.imageHex, undefined)
+  assert.match(previewFooterCaption(textPreview), /实时同步/)
+
+  const posterPreview = previewCardFromDraft({ ...canvasDraft, kind: 'poster' }, now).preview
+  assert.match(previewFooterCaption(posterPreview), /位图 384×208 · 红区/)
+
+  const bwOnly = packRgbaToBwr(
+    new Uint8ClampedArray(EINK_BMP_W * EINK_BMP_H * 4).fill(255),
+    EINK_BMP_W,
+    EINK_BMP_H,
+    { red: false, toneMap: false },
+  )
+  const bwPreview = previewCardFromDraft(
+    { ...createCardDraft('image', 0), imageHex: bwOnly.imageHex, red: undefined },
+    now,
+  ).preview
+  assert.equal(previewFooterCaption(bwPreview), '位图 384×208 · 纯黑白快刷')
+
+  const cards = [
+    createCardDraft('text', 0),
+    createCardDraft('items', 1),
+    createCardDraft('news', 2),
+  ]
+  assert.equal(resolveActiveCardIndex(cards, 'card-002', 1), 1)
+  assert.equal(resolveActiveCardIndex([cards[2]!, cards[1]!, cards[0]!], 'card-002', 1), 1)
+  assert.equal(resolveActiveCardIndex([cards[0]!, cards[2]!], 'card-002', 2), 1)
+  assert.equal(resolveActiveCardIndex([], 'card-001', 0), 0)
 })

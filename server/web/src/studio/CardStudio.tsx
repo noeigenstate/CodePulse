@@ -18,7 +18,14 @@ import {
   type PosterAlign,
   type PosterFrame,
 } from './bwr-canvas'
-import { cardKindLabel, switchCardMode, type CardModeLoss, type CardModeState } from './card-mode'
+import {
+  cardKindLabel,
+  previewFooterCaption,
+  resolveActiveCardIndex,
+  switchCardMode,
+  type CardModeLoss,
+  type CardModeState,
+} from './card-mode'
 import {
   CARD_TEMPLATES,
   createCardDraft,
@@ -198,7 +205,8 @@ export function CardStudio({
     if (!change) return
     // One update, so the JSON text (or the parsed cards) and the mode land together.
     onModeSwitch(change)
-    if (target === 'visual') setActiveIdx(0)
+    if (target === 'visual')
+      setActiveIdx(resolveActiveCardIndex(change.cards ?? drafts, current.id, safeIdx))
   }
 
   // The question takes the focus, on its safe answer; answering returns it where it makes sense.
@@ -357,9 +365,7 @@ export function CardStudio({
   const redBytes = current.red ? Math.round(current.red.hex.length / 2) : 0
   const isCanvas = current.kind === 'canvas'
   const openCanvas = () => setCanvasOpen(true)
-  const caption = current.imageHex
-    ? `位图 384×208${current.red ? ` · 红区 ${redBytes.toLocaleString()} / ${AMBIENT_RED_MAX_BYTES.toLocaleString()} B` : ' · 纯黑白快刷'}`
-    : '修改卡片内容会实时同步到这块 400×300 墨水屏预览。'
+  const caption = previewFooterCaption(preview)
 
   const modeTabs = (
     <div className="seg" role="tablist" aria-label="卡片编辑模式">

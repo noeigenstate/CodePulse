@@ -254,6 +254,8 @@ let reviews: Review[] = [
     logoUrl: logos['wordaday.word'],
     version: '1.3.0',
     kind: 'pack',
+    refreshMinutes: 60,
+    settings: [],
     developer: developer.email,
     submittedAt: minutes(120),
     cardCount: 1,

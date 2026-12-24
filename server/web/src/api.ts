@@ -6,6 +6,7 @@ import type {
   PluginLogoType,
   PluginManifest,
   PluginReviewState,
+  PluginSetting,
 } from '@codepulse/shared'
 import { devSession, storeSession, type TokenSlot } from './session'
 
@@ -43,6 +44,8 @@ export interface Review {
   logoUrl: string | null
   version: string
   kind: PluginKind
+  refreshMinutes?: number
+  settings?: PluginSetting[]
   developer: string
   submittedAt: number
   cardCount: number | null

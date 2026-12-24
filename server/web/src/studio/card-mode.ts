@@ -1,3 +1,4 @@
+import { AMBIENT_RED_MAX_BYTES, type PluginCard } from '@codepulse/shared'
 import {
   CARD_TEMPLATES,
   draftsFromJsonText,
@@ -133,4 +134,26 @@ export function switchCardMode(
   const { drafts, losses } = mergeJsonDrafts(state.cards, parsed, inferred)
   if (losses.length && !acceptLoss) return { change: null, error: '', losses }
   return { change: { cardMode: 'visual', cards: drafts }, error: '' }
+}
+
+/** Keep the card the developer was editing selected after returning from JSON mode. */
+export function resolveActiveCardIndex(
+  cards: VisualCardDraft[],
+  previousId: string,
+  previousIdx: number,
+): number {
+  if (cards.length === 0) return 0
+  if (previousId) {
+    const matched = cards.findIndex((card) => card.id === previousId)
+    if (matched >= 0) return matched
+  }
+  return Math.max(0, Math.min(previousIdx, cards.length - 1))
+}
+
+/** Caption below the non-canvas e-ink preview, derived from the card actually being previewed. */
+export function previewFooterCaption(preview: PluginCard): string {
+  if (!preview.imageHex) return '修改卡片内容会实时同步到这块 400×300 墨水屏预览。'
+  if (!preview.red) return '位图 384×208 · 纯黑白快刷'
+  const redBytes = Math.round(preview.red.hex.length / 2)
+  return `位图 384×208 · 红区 ${redBytes.toLocaleString()} / ${AMBIENT_RED_MAX_BYTES.toLocaleString()} B`
 }

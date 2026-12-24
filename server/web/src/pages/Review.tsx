@@ -1,3 +1,4 @@
+import type { PluginSetting } from '@codepulse/shared'
 import { useState, type FormEvent } from 'react'
 import { api, type Invite, type Review } from '../api'
 import { EpdPreview } from '../EpdPreview'
@@ -10,6 +11,19 @@ const inviteState: Record<Invite['state'], [string, StateTone]> = {
   used: ['已使用', 'ok'],
   expired: ['已过期', ''],
   revoked: ['已撤销', ''],
+}
+
+function describeSetting(setting: PluginSetting): string {
+  switch (setting.type) {
+    case 'select':
+      return `单选（${setting.options.map((o) => `${o.label}=${o.value}`).join(' / ')}，默认 ${setting.default}）`
+    case 'number':
+      return `数字（${setting.min}–${setting.max}，默认 ${setting.default}）`
+    case 'boolean':
+      return `开关（默认 ${setting.default ? '开' : '关'}）`
+    case 'text':
+      return `文本（最多 ${setting.maxLength} 字，默认「${setting.default}」）`
+  }
 }
 
 /** The code exists in plain text only in this response; the platform keeps its hash. */
@@ -189,7 +203,26 @@ function Row({ review, done }: { review: Review; done: (message: string) => void
         <div className="c-note" aria-label="待审核内容详情">
           <div style={{ width: '100%', display: 'grid', gap: '10px' }}>
             {review.description && <div className="meta">{`说明：${review.description}`}</div>}
+            {review.refreshMinutes !== undefined && (
+              <div className="meta">{`刷新间隔：每 ${review.refreshMinutes} 分钟`}</div>
+            )}
             {review.endpoint && <div className="meta">{`Webhook 地址：${review.endpoint}`}</div>}
+            {review.settings && review.settings.length > 0 && (
+              <div>
+                <div className="meta">{`用户设置项（${review.settings.length} 项）：`}</div>
+                <ul
+                  className="meta"
+                  style={{ margin: '4px 0 0', paddingLeft: '18px', display: 'grid', gap: '4px' }}
+                >
+                  {review.settings.map((s) => (
+                    <li key={s.key}>
+                      <strong>{s.label}</strong>
+                      {`（${s.key}）：${describeSetting(s)}`}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
             {cards.length > 0 && (
               <>
                 <EpdPreview cards={cards} error="" label={review.pluginName} />

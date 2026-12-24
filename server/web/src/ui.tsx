@@ -26,11 +26,13 @@ export function Switch({
   checked,
   label,
   busy,
+  disabled,
   onChange,
 }: {
   checked: boolean
   label: string
   busy?: boolean
+  disabled?: boolean
   onChange: (next: boolean) => void
 }) {
   return (
@@ -40,7 +42,7 @@ export function Switch({
       className="switch"
       aria-checked={checked}
       aria-label={label}
-      disabled={busy}
+      disabled={busy || disabled}
       onClick={() => onChange(!checked)}
     />
   )

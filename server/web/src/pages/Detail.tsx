@@ -17,10 +17,12 @@ type Values = PluginSettingValues
 function SettingRow({
   setting,
   value,
+  disabled,
   onChange,
 }: {
   setting: PluginSetting
   value: Values[string]
+  disabled?: boolean
   onChange: (value: Values[string]) => void
 }) {
   const id = `setting-${setting.key}`
@@ -28,7 +30,12 @@ function SettingRow({
     return (
       <div>
         <span className="label">{setting.label}</span>
-        <Switch checked={value === true} label={setting.label} onChange={onChange} />
+        <Switch
+          checked={value === true}
+          label={setting.label}
+          disabled={disabled}
+          onChange={onChange}
+        />
       </div>
     )
   }
@@ -39,6 +46,7 @@ function SettingRow({
         <select
           id={id}
           className="control"
+          disabled={disabled}
           value={String(value)}
           onChange={(e) => onChange(e.target.value)}
         >
@@ -53,6 +61,7 @@ function SettingRow({
           id={id}
           className="control"
           type="number"
+          disabled={disabled}
           min={setting.min}
           max={setting.max}
           value={Number.isNaN(value) ? '' : String(value)}
@@ -62,6 +71,7 @@ function SettingRow({
         <input
           id={id}
           className="control"
+          disabled={disabled}
           maxLength={setting.maxLength}
           value={String(value)}
           onChange={(e) => onChange(e.target.value)}
@@ -156,16 +166,26 @@ export function Detail({ id, store }: { id: string; store: Store }) {
             {plugin.settings.length === 0 ? (
               <p className="meta">这个插件没有可调整的设置。</p>
             ) : (
-              <div className="rows">
-                {plugin.settings.map((s) => (
-                  <SettingRow
-                    key={s.key}
-                    setting={s}
-                    value={values[s.key]}
-                    onChange={(value) => setValues({ ...values, [s.key]: value })}
-                  />
-                ))}
-              </div>
+              <>
+                <div className="rows">
+                  {plugin.settings.map((s) => (
+                    <SettingRow
+                      key={s.key}
+                      setting={s}
+                      value={values[s.key]}
+                      disabled={!store.signedIn}
+                      onChange={(value) => setValues({ ...values, [s.key]: value })}
+                    />
+                  ))}
+                </div>
+                {!install && (
+                  <p className="meta caption">
+                    {store.signedIn
+                      ? '调整后点击上方「安装」即可应用这些设置。'
+                      : '在 CodePulse 桌面端安装后可调整这些设置。'}
+                  </p>
+                )}
+              </>
             )}
             {install && (
               <>

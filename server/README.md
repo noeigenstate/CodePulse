@@ -161,7 +161,7 @@ function verifyWebhook(headers, rawBody, secret) {
 
 ## 商店和客户端 API
 
-- `POST /clients` → `{clientId,token}`；`POST /clients/store-code` 使用客户端 token → `{code,expiresAt}`，60 秒且仅用一次。
+- `POST /clients` → `{clientId,token}`；`POST /clients/store-code` 使用客户端 token → `{code,expiresAt}`，60 秒且仅用一次。注：调用无参数 `POST` 接口（如 `/clients`、`/clients/store-code`、`/dev/logout`）时，若请求头包含 `Content-Type: application/json`，需传入 `{}`。
 - `POST /store/session` 提交 `{code}` → `{token,expiresAt}`，商店会话有效期 12 小时，只能管理绑定客户端。
 - `GET /plugins?q=&kind=` → `{plugins}`；`GET /plugins/:id` → `{plugin}`；仅显示审核通过的公开版本。
 - `GET /plugins/:id/preview` → `{cards,error}`，无需登录，按默认设置生成并走缓存。

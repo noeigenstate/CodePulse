@@ -68,6 +68,8 @@ export function adminRoutes(app: FastifyInstance, context: Context): void {
             description: manifest.description ?? '',
             logoUrl: logoUrl(row.pluginId, logo_hash),
             kind: manifest.kind,
+            refreshMinutes: manifest.refreshMinutes,
+            settings: manifest.settings ?? [],
             cardCount: payload.cards?.length ?? null,
             cards: payload.cards ?? null,
             endpoint: payload.endpoint ?? null,

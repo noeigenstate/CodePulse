@@ -105,6 +105,7 @@ export function App() {
         <Developer
           developer={devToken ? developer.data : null}
           reviews={admin ? (reviews.data?.length ?? 0) : undefined}
+          onSubmitted={admin ? reviews.reload : undefined}
           notify={notify}
         />
       )
@@ -118,7 +119,15 @@ export function App() {
               </a>
             </div>
           )}
-          <ReviewPage reviews={reviews.data ?? []} reload={reviews.reload} notify={notify} />
+          <ReviewPage
+            reviews={reviews.data ?? []}
+            reload={() => {
+              reviews.reload()
+              plugins.reload()
+              if (storeToken) installs.reload()
+            }}
+            notify={notify}
+          />
         </>
       )
     if (!store) {

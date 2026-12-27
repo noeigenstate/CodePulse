@@ -1,5 +1,5 @@
 import type { PluginCard, PluginKind, PluginSetting } from '@codepulse/shared'
-import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { dateTime } from '../format'
 import { api, type Developer as DeveloperInfo, type DevPlugin, type DevVersion } from '../api'
 import { EpdPreview } from '../EpdPreview'
@@ -348,6 +348,7 @@ function Workspace({
   onSecretSaved,
   onBack,
   reload,
+  onSubmitted,
   notify,
 }: {
   plugin: DevPlugin
@@ -357,13 +358,24 @@ function Workspace({
   onSecretSaved: () => void
   onBack: () => void
   reload: () => void
+  onSubmitted?: () => void
   notify: (message: string) => void
 }) {
   const [step, setStep] = useState<Step>('cards')
   const test = useAction()
   const submit = useAction()
-  const [result, setResult] = useState<{ cards: PluginCard[]; error: string } | null>(null)
+  const [result, setResult] = useState<{
+    cards: PluginCard[]
+    error: string
+    packCardCount?: number
+  } | null>(null)
+  const resultRef = useRef<HTMLDivElement>(null)
   const [modeSlot, setModeSlot] = useState<HTMLSpanElement | null>(null)
+
+  useEffect(() => {
+    if (!result && !test.error && !submit.error) return
+    resultRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+  }, [result, test.error, submit.error])
   // Builds on the latest change, not on this render's `work`, so two changes made in one event
   // (before React re-renders) both survive.
   const latest = useRef(work)
@@ -607,27 +619,33 @@ function Workspace({
         </p>
       </div>
 
-      <ErrorLine reason={test.error || submit.error} />
-      {result && (
-        <div className="notice studio-result" role="status">
-          {result.error ? (
-            <>
-              <State tone="bad">测试生成失败</State>
-              <div className="meta">{result.error}</div>
-            </>
-          ) : (
-            <>
-              <State tone="ok">{`平台校验通过，共返回 ${result.cards.length} 张卡片`}</State>
-              <EpdPreview
-                cards={result.cards}
-                error=""
-                label={plugin.name}
-                caption="以上是平台实际校验并返回的卡片。"
-              />
-            </>
-          )}
-        </div>
-      )}
+      <div ref={resultRef} className="studio-feedback">
+        <ErrorLine reason={test.error || submit.error} />
+        {result && (
+          <div className="notice studio-result" role="status">
+            {result.error ? (
+              <>
+                <State tone="bad">测试生成失败</State>
+                <div className="meta">{result.error}</div>
+              </>
+            ) : (
+              <>
+                <State tone="ok">
+                  {result.packCardCount && result.packCardCount > 1 && result.cards.length === 1
+                    ? `平台校验通过，已按当日轮换返回 1 张卡片（共 ${result.packCardCount} 张卡片均通过校验）`
+                    : `平台校验通过，共返回 ${result.cards.length} 张卡片`}
+                </State>
+                <EpdPreview
+                  cards={result.cards}
+                  error=""
+                  label={plugin.name}
+                  caption="以上是平台实际校验并返回的卡片。"
+                />
+              </>
+            )}
+          </div>
+        )}
+      </div>
       <div className="dev-bar">
         <span className="hint">{summary}</span>
         <div className="actions">
@@ -637,7 +655,12 @@ function Workspace({
               test.run(async () => {
                 setResult(null)
                 const body = draft()
-                setResult(await api.testPlugin(plugin.id, body))
+                const generated = await api.testPlugin(plugin.id, body)
+                setResult({
+                  ...generated,
+                  packCardCount:
+                    'cards' in body && Array.isArray(body.cards) ? body.cards.length : undefined,
+                })
               })
             }
           >
@@ -652,6 +675,7 @@ function Workspace({
                 setResult(null)
                 notify('已提交，等待审核')
                 reload()
+                onSubmitted?.()
               })
             }
           >
@@ -668,12 +692,14 @@ type View = { page: 'home' } | { page: 'create' } | { page: 'plugin'; id: string
 export function Developer({
   developer,
   reviews,
+  onSubmitted,
   notify,
 }: {
   /** `undefined` while a stored session is still being checked. */
   developer: DeveloperInfo | null | undefined
   /** Versions waiting for this administrator; `undefined` for everyone else. */
   reviews?: number
+  onSubmitted?: () => void
   notify: (message: string) => void
 }) {
   const mine = useAsync(() => (developer ? api.devPlugins() : Promise.resolve([])), [developer])
@@ -714,6 +740,7 @@ export function Developer({
           onSecretSaved={() => setSecret(null)}
           onBack={() => setView({ page: 'home' })}
           reload={mine.reload}
+          onSubmitted={onSubmitted}
           notify={notify}
         />
       ) : (
